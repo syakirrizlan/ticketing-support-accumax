@@ -1,5 +1,6 @@
 /* Office-hours arithmetic for the SLA clocks. Shared by the server (require)
    and the browser (window.BizHours) so both count time the same way.
+   Weekends and public holidays count as no time.
    Times are read in the local time zone of the machine running the code. */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -9,10 +10,21 @@
   // Change office hours here. days: 0 = Sunday … 6 = Saturday.
   var CONFIG = { days: [1, 2, 3, 4, 5], startHour: 9, endHour: 18, label: 'Mon–Fri, 09:00–18:00' };
 
+  // Public holidays as local dates, 'YYYY-MM-DD'. Loaded from the database via setHolidays().
+  var holidays = {};
+  function setHolidays(dates) {
+    holidays = {};
+    for (var i = 0; i < dates.length; i++) holidays[dates[i]] = true;
+  }
+  function dateKey(d) {
+    var m = d.getMonth() + 1, day = d.getDate();
+    return d.getFullYear() + '-' + (m < 10 ? '0' : '') + m + '-' + (day < 10 ? '0' : '') + day;
+  }
+
   function startOfDay(ms) { var d = new Date(ms); d.setHours(0, 0, 0, 0); return d; }
   /** [open, close] in ms for the calendar day of `day`, or null on a non-working day. */
   function hoursOn(day) {
-    if (CONFIG.days.indexOf(day.getDay()) === -1) return null;
+    if (CONFIG.days.indexOf(day.getDay()) === -1 || holidays[dateKey(day)]) return null;
     var open = new Date(day); open.setHours(CONFIG.startHour, 0, 0, 0);
     var close = new Date(day); close.setHours(CONFIG.endHour, 0, 0, 0);
     return [open.getTime(), close.getTime()];
@@ -49,5 +61,5 @@
     return Math.round((now <= due ? between(now, due) : -between(due, now)) / 1000);
   }
 
-  return { CONFIG: CONFIG, between: between, add: add, remainingSeconds: remainingSeconds };
+  return { CONFIG: CONFIG, setHolidays: setHolidays, between: between, add: add, remainingSeconds: remainingSeconds };
 });

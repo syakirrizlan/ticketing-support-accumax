@@ -113,6 +113,9 @@ function createApp(db, { uploadDir } = {}) {
   const addActivity = (ticketId, userId, type, body = '') =>
     db.prepare('INSERT INTO activity (ticket_id, user_id, type, body, created_at) VALUES (?,?,?,?,?)')
       .run(ticketId, userId, type, body, now());
+  const holidayDates = () => db.prepare('SELECT date FROM holidays ORDER BY date').all().map((h) => h.date);
+  const loadHolidays = () => biz.setHolidays(holidayDates());
+  loadHolidays();
   const getPolicy = () => Object.fromEntries(db.prepare('SELECT * FROM sla_policy').all().map((p) => [p.priority, p]));
   const decorate = (policy) => (t) => t && { ...t, number: ticketNo(t.id), sla: computeSla(t, policy) };
   const withNo = (t) => decorate(getPolicy())(t);
@@ -191,7 +194,7 @@ function createApp(db, { uploadDir } = {}) {
 
   api.get('/meta', (req, res) => {
     const engineers = db.prepare('SELECT id, name FROM users WHERE active = 1 ORDER BY name').all();
-    res.json({ ...META, engineers, office_hours: biz.CONFIG.label });
+    res.json({ ...META, engineers, office_hours: biz.CONFIG.label, holidays: holidayDates() });
   });
 
   // ---- users (admin) -----------------------------------------------------
@@ -585,6 +588,32 @@ function createApp(db, { uploadDir } = {}) {
       for (const [p, response, resolution] of rows) up.run(response, resolution, p);
     });
     res.json(getPolicy());
+  });
+
+  // ---- public holidays (no SLA time counts on these days) ----------------
+  const holidayDate = (v) => {
+    const ok = typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`))
+      && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
+    if (!ok) throw bad('date must be a real date in YYYY-MM-DD form');
+    return v;
+  };
+
+  api.get('/holidays', (req, res) => res.json(db.prepare('SELECT date, name FROM holidays ORDER BY date').all()));
+
+  api.post('/holidays', adminOnly, (req, res) => {
+    const date = holidayDate(req.body.date);
+    const name = str(req.body, 'name', { required: true, max: 120 });
+    if (db.prepare('SELECT 1 FROM holidays WHERE date = ?').get(date)) throw new HttpError(409, 'There is already a holiday on that date');
+    db.prepare('INSERT INTO holidays (date, name) VALUES (?,?)').run(date, name);
+    loadHolidays();
+    res.status(201).json({ date, name });
+  });
+
+  api.delete('/holidays/:date', adminOnly, (req, res) => {
+    const r = db.prepare('DELETE FROM holidays WHERE date = ?').run(holidayDate(req.params.date));
+    if (!r.changes) throw new HttpError(404, 'Holiday not found');
+    loadHolidays();
+    res.json({ ok: true });
   });
 
   api.use((req, res, next) => next(new HttpError(404, 'Not found')));

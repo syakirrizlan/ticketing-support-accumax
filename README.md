@@ -16,7 +16,7 @@ which client, when, for how long, with what tool, and what the outcome was.
 - **Session log** – filter by engineer, client and date; export to CSV (for reports or billing)
 - **Clients** – contact details and notes per client
 - **Activity timeline** – notes plus an automatic audit trail on every ticket
-- **Admin** – engineer accounts (admin and engineer roles, password sign-in) and SLA targets
+- **Admin** – engineer accounts (admin and engineer roles, password sign-in), SLA targets and the public-holiday calendar
 
 Rules the app enforces: starting a session moves an open ticket to *In progress*
 and assigns it to you if unassigned; a ticket cannot be resolved or closed while
@@ -25,8 +25,8 @@ can end it.
 
 ## SLA timers
 
-Clocks count **office hours only: Mon–Fri, 09:00–18:00**. Nights and weekends
-do not count, so a ticket opened Friday 17:50 with a 15-minute target is due
+Clocks count **office hours only: Mon–Fri, 09:00–18:00, excluding public
+holidays**. Nights, weekends and holidays do not count, so a ticket opened Friday 17:50 with a 15-minute target is due
 Monday 09:05. A working day is 9 hours.
 
 | Priority | First response within | Resolved within |
@@ -42,7 +42,22 @@ These are starting values; an admin can change them under **Admin → SLA target
 - The response clock stops at the first engineer action: a note, a remote session, or a status change.
 - The resolution clock stops when the ticket is resolved or closed, and does not count office time spent in *Pending client*.
 - Chips turn amber when less than 20% of the target is left and red when overdue. The ticket list can be filtered to *SLA overdue*.
-- Office hours are set in `public/bizhours.js` (`CONFIG`) and use the time zone of the PC running the app, so set that PC's clock and time zone correctly. Public holidays are not skipped.
+- Office hours are set in `public/bizhours.js` (`CONFIG`) and use the time zone of the PC running the app, so set that PC's clock and time zone correctly.
+
+### Public holidays
+
+Malaysia's **national** holidays for 2026 and 2027 are preloaded on first run
+(2027 from the Cabinet's published list; Hari Raya Puasa, Hari Raya Qurban and
+Deepavali are marked "subject to change" there). When a national holiday falls
+on a Sunday, the next working day is preloaded as a replacement holiday.
+
+An admin maintains the calendar under **Admin → Public holidays**:
+
+- add your **state** holidays (for example Thaipusam, Nuzul Al-Quran, the state ruler's birthday) — these are not preloaded because they differ by state
+- add each new year's list when it is announced, and correct any date that moves
+- remove a preloaded day your office works on
+
+Changing the calendar immediately re-times every open ticket.
 
 ## Run it
 
@@ -90,6 +105,6 @@ npm test
 ```
 
 - `server.js` – entry point
-- `src/db.js` – schema · `src/auth.js` – passwords and login sessions · `src/sla.js` – SLA clocks (office-hours maths in `public/bizhours.js`, shared with the browser) · `src/app.js` – REST API
+- `src/db.js` – schema · `src/auth.js` – passwords and login sessions · `src/holidays.js` – preloaded holiday list · `src/sla.js` – SLA clocks (office-hours maths in `public/bizhours.js`, shared with the browser) · `src/app.js` – REST API
 - `public/` – single-page UI (plain HTML/CSS/JS, no build step)
 - `test/` – API tests (in-memory database)

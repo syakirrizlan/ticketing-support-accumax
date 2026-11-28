@@ -120,6 +120,11 @@ setInterval(() => {
 }, 1000);
 const timer = (iso) => `<span class="mono" data-since="${esc(iso)}">${fmtClock((Date.now() - new Date(iso).getTime()) / 1000)}</span>`;
 
+async function loadMeta() {
+  state.meta = await api('GET', '/meta');
+  BizHours.setHolidays(state.meta.holidays);
+}
+
 // ---- shell + routing -------------------------------------------------------
 const NAV = [['#/', 'Dashboard'], ['#/tickets', 'Tickets'], ['#/sessions', 'Remote sessions'], ['#/clients', 'Clients']];
 
@@ -201,7 +206,7 @@ function renderLogin() {
     const form = e.target;
     try {
       state.me = await api('POST', '/auth/login', Object.fromEntries(new FormData(form)));
-      state.meta = await api('GET', '/meta');
+      await loadMeta();
       route();
     } catch (err) {
       $('.error', form).textContent = err.message;
@@ -672,10 +677,14 @@ async function viewClients(view) {
 // ---- users (admin) ---------------------------------------------------------
 async function viewUsers(view) {
   const [users, sla] = await Promise.all([api('GET', '/users'), api('GET', '/sla')]);
-  const refresh = async () => { state.meta = await api('GET', '/meta'); viewUsers(view); };
+  const refresh = async () => { await loadMeta(); viewUsers(view); };
+  const holidays = await api('GET', '/holidays');
+  const today = localInput(new Date()).slice(0, 10);
+  const upcoming = holidays.filter((h) => h.date >= today);
+  const holidayDay = (date) => new Date(`${date}T00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
   view.innerHTML = `
     <div class="head">
-      <div class="grow"><h1>Admin</h1><div class="sub">Engineers who can sign in, and SLA targets</div></div>
+      <div class="grow"><h1>Admin</h1><div class="sub">Engineers who can sign in, SLA targets, and public holidays</div></div>
       <button class="primary" data-action="new">+ New user</button>
     </div>
     <div class="card flush"><div class="table-wrap"><table>
@@ -691,7 +700,7 @@ async function viewUsers(view) {
     <br>
     <form class="card form" id="sla">
       <div><h2>SLA targets</h2>
-        <div class="muted">Counted in office hours only (${esc(state.meta.office_hours)}), from when the ticket is opened. A working day is ${BizHours.CONFIG.endHour - BizHours.CONFIG.startHour} hours. The resolution clock stops while a ticket is pending client.</div></div>
+        <div class="muted">Counted in office hours only (${esc(state.meta.office_hours)}, excluding public holidays), from when the ticket is opened. A working day is ${BizHours.CONFIG.endHour - BizHours.CONFIG.startHour} hours. The resolution clock stops while a ticket is pending client.</div></div>
       <div class="table-wrap"><table>
         <thead><tr><th>Priority</th><th>First response within (office minutes)</th><th>Resolved within (office hours)</th></tr></thead>
         <tbody>${state.meta.priorities.slice().reverse().map((p) => `
@@ -703,6 +712,41 @@ async function viewUsers(view) {
       <div class="error" role="alert"></div>
       <div class="actions"><button class="primary" type="submit">Save SLA targets</button></div>
     </form>`;
+  view.insertAdjacentHTML('beforeend', `
+    <br>
+    <div class="card form">
+      <div><h2>Public holidays</h2>
+        <div class="muted">No SLA time is counted on these days. Malaysia's national holidays are preloaded for 2026 and 2027.
+          Add your state's holidays, and each new year's list when it is announced.
+          ${holidays.length ? `Last holiday on file: <b>${esc(holidayDay(holidays[holidays.length - 1].date))}</b>.` : ''}</div></div>
+      <form class="filters" id="holiday-add">
+        <input type="date" name="date" required aria-label="Holiday date">
+        <input class="search" name="name" required maxlength="120" placeholder="Holiday name, e.g. Thaipusam" aria-label="Holiday name">
+        <button class="primary" type="submit">Add holiday</button>
+      </form>
+      <div class="error" role="alert" id="holiday-error"></div>
+      ${upcoming.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>Date</th><th>Holiday</th><th></th></tr></thead>
+        <tbody>${upcoming.map((h) => `
+          <tr><td class="nowrap">${esc(holidayDay(h.date))}</td><td>${esc(h.name)}</td>
+            <td class="right"><button class="sm" data-holiday="${esc(h.date)}">Remove</button></td></tr>`).join('')}
+        </tbody></table></div>` : '<div class="empty">No upcoming holidays on file.</div>'}
+      ${holidays.length > upcoming.length ? `<div class="muted small">${holidays.length - upcoming.length} past holidays are kept on file so older tickets stay correct.</div>` : ''}
+    </div>`);
+  $('#holiday-add').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await api('POST', '/holidays', Object.fromEntries(new FormData(e.target)));
+      toast('Holiday added');
+      refresh();
+    } catch (err) { $('#holiday-error').textContent = err.message; }
+  };
+  for (const btn of view.querySelectorAll('[data-holiday]')) {
+    btn.onclick = async () => {
+      try { await api('DELETE', `/holidays/${btn.dataset.holiday}`, {}); toast('Holiday removed'); refresh(); }
+      catch (err) { toast(err.message); }
+    };
+  }
   $('#sla').onsubmit = async (e) => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
@@ -769,7 +813,7 @@ document.addEventListener('click', async (e) => {
 (async function boot() {
   try {
     state.me = await api('GET', '/auth/me');
-    state.meta = await api('GET', '/meta');
+    await loadMeta();
   } catch { state.me = null; }
   route();
 })();

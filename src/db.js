@@ -3,6 +3,7 @@ const { DatabaseSync } = require('node:sqlite');
 const fs = require('node:fs');
 const path = require('node:path');
 const { DEFAULT_POLICY } = require('./sla');
+const { MALAYSIA_NATIONAL } = require('./holidays');
 
 const SCHEMA = `
 PRAGMA foreign_keys = ON;
@@ -94,6 +95,16 @@ CREATE TABLE IF NOT EXISTS attachments (
 );
 CREATE INDEX IF NOT EXISTS idx_attachments_ticket ON attachments(ticket_id);
 
+CREATE TABLE IF NOT EXISTS holidays (
+  date TEXT PRIMARY KEY,   -- local date, YYYY-MM-DD
+  name TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS app_meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS sla_policy (
   priority           TEXT PRIMARY KEY,
   response_minutes   INTEGER NOT NULL,
@@ -117,6 +128,12 @@ function openDb(file) {
   migrate(db);
   const seed = db.prepare('INSERT OR IGNORE INTO sla_policy (priority, response_minutes, resolution_minutes) VALUES (?,?,?)');
   for (const [priority, p] of Object.entries(DEFAULT_POLICY)) seed.run(priority, p.response_minutes, p.resolution_minutes);
+  // Preload the national holiday list once; after that the admin's edits are the truth.
+  if (!db.prepare("SELECT 1 FROM app_meta WHERE key = 'holidays_seeded'").get()) {
+    const add = db.prepare('INSERT OR IGNORE INTO holidays (date, name) VALUES (?,?)');
+    for (const [date, name] of MALAYSIA_NATIONAL) add.run(date, name);
+    db.prepare("INSERT INTO app_meta (key, value) VALUES ('holidays_seeded', '1')").run();
+  }
   return db;
 }
 

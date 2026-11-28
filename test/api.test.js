@@ -135,6 +135,16 @@ test('office-hours arithmetic (Mon–Fri 09:00–18:00)', () => {
   assert.equal(biz.between(at(28, 0), at(29, 23)), 0);         // weekend counts nothing
   assert.equal(biz.remainingSeconds(at(30, 10), at(27, 17)), -2 * 3600);
 
+  // public holidays count as no time: Christmas 2026 is a Friday
+  const dec = (day, h, m = 0) => new Date(2026, 11, day, h, m).getTime();
+  biz.setHolidays([]);
+  assert.equal(biz.add(dec(24, 17), 2 * H), dec(25, 10));
+  biz.setHolidays(['2026-12-25']);
+  assert.equal(biz.add(dec(24, 17), 2 * H), dec(28, 10)); // skips Friday holiday and the weekend
+  assert.equal(biz.between(dec(25, 0), dec(26, 0)), 0);
+  // put back the calendar the running app loaded from its database
+  biz.setHolidays(db.prepare('SELECT date FROM holidays').all().map((h) => h.date));
+
   const policy = { critical: { response_minutes: 15, resolution_minutes: 240 } };
   const ticket = { priority: 'critical', created_at: new Date(at(27, 17, 50)).toISOString(), paused_seconds: 0 };
   // 10 min on Friday + 5 min on Monday
@@ -229,4 +239,27 @@ test('attachments: upload, download, delete', async () => {
   assert.equal((await call('eng', 'DELETE', `/api/attachments/${meta.id}`, {})).status, 200);
   assert.equal(fs.readdirSync(uploadDir).length, 0);
   assert.equal((await call('eng', 'DELETE', `/api/attachments/${meta.id}`, {})).status, 404);
+});
+
+test('holiday calendar: preloaded, admin-only edits, changes due dates', async () => {
+  const list = (await call('eng', 'GET', '/api/holidays')).body;
+  assert.ok(list.some((h) => h.date === '2027-08-31' && h.name === 'National Day'));
+  assert.ok(list.some((h) => h.date === '2027-10-28'));
+  assert.ok((await call('eng', 'GET', '/api/meta')).body.holidays.includes('2026-12-25'));
+
+  assert.equal((await call('eng', 'POST', '/api/holidays', { date: '2027-01-22', name: 'Thaipusam' })).status, 403);
+  assert.equal((await call('admin', 'POST', '/api/holidays', { date: '2027-02-30', name: 'x' })).status, 400);
+  assert.equal((await call('admin', 'POST', '/api/holidays', { date: '2027-08-31', name: 'dup' })).status, 409);
+
+  // A ticket opened Thu 21 Jan 2027 17:30 with a 1 h target is due Fri 09:30 ... unless Friday is a holiday.
+  const { computeSla } = require('../src/sla');
+  const policy = { high: { response_minutes: 60, resolution_minutes: 540 } };
+  const ticket = { priority: 'high', created_at: new Date(2027, 0, 21, 17, 30).toISOString(), paused_seconds: 0 };
+  const due = () => computeSla(ticket, policy, new Date(2027, 0, 21, 17, 31).getTime()).response.due_at;
+  assert.equal(due(), new Date(2027, 0, 22, 9, 30).toISOString());
+  assert.equal((await call('admin', 'POST', '/api/holidays', { date: '2027-01-22', name: 'Thaipusam' })).status, 201);
+  assert.equal(due(), new Date(2027, 0, 25, 9, 30).toISOString()); // Monday
+  assert.equal((await call('eng', 'DELETE', '/api/holidays/2027-01-22', {})).status, 403);
+  assert.equal((await call('admin', 'DELETE', '/api/holidays/2027-01-22', {})).status, 200);
+  assert.equal(due(), new Date(2027, 0, 22, 9, 30).toISOString());
 });
