@@ -3,7 +3,7 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { openDb } = require('../src/db');
 const { hashPassword } = require('../src/auth');
-const { createApp } = require('../src/app');
+const { createApp } = require('../src/api');
 
 let server, base, db;
 // Office time is Malaysia time (UTC+8) whatever zone the tests run in.
@@ -282,5 +282,10 @@ test('a missing database shows a setup message instead of crashing', async () =>
   assert.match((await res.json()).error, /^Setup needed: No database is connected/);
   const page = await fetch(`http://127.0.0.1:${s.address().port}/`);
   assert.equal(page.status, 200); // the UI itself still loads
+  // the browser copy of the office-hours maths is real, runnable code
+  const js = await (await fetch(`http://127.0.0.1:${s.address().port}/bizhours.js`)).text();
+  const win = {};
+  new Function('window', js)(win);
+  assert.equal(win.BizHours.between(myt(2026, 10, 27, 17).getTime(), myt(2026, 10, 30, 10).getTime()), 2 * 3600e3);
   s.close();
 });

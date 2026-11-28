@@ -1,14 +1,11 @@
 'use strict';
 const express = require('express');
 const path = require('node:path');
-const fs = require('node:fs');
 const auth = require('./auth');
 const { computeSla, isOverdue, biz } = require('./sla');
 
 // Cloud functions cap a request at 4.5 MB, so hosted uploads stop at 4 MB.
 const MAX_UPLOAD_BYTES = (Number(process.env.MAX_UPLOAD_MB) || (process.env.VERCEL ? 4 : 20)) * 1024 * 1024;
-// The browser needs the same office-hours maths as the server.
-const BIZHOURS_SOURCE = fs.readFileSync(path.join(__dirname, 'bizhours.js'), 'utf8');
 const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
@@ -104,10 +101,11 @@ function createApp(ready) {
   app.use(express.json({ limit: '100kb' }));
   app.get('/bizhours.js', (req, res) => {
     res.setHeader('Cache-Control', 'public, max-age=300');
-    res.type('application/javascript').send(BIZHOURS_SOURCE);
+    res.type('application/javascript').send(biz.BROWSER_SOURCE); // same office-hours maths as the server
   });
   // Local runs serve the UI from here; on Vercel the CDN serves public/ itself.
   app.use(express.static(path.join(__dirname, '..', 'public')));
+  app.get('/', (req, res) => res.redirect('/index.html'));
 
   const api = express.Router();
   app.use('/api', api);

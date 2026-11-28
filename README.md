@@ -129,7 +129,7 @@ Tests run against an in-memory Postgres. To run them against a real server, poin
 - `server.js` – entry point (exports the app for Vercel; listens when run directly)
 - `src/db.js` – schema and database access · `src/auth.js` – passwords, login sessions, login limiter
 - `src/sla.js` – SLA clocks · `src/bizhours.js` – office-hours maths, shared with the browser · `src/holidays.js` – preloaded holiday list
-- `src/app.js` – REST API
+- `src/api.js` – REST API
 - `public/` – single-page UI (plain HTML/CSS/JS, no build step)
 - `vercel.json` – region and static-file headers
 - `test/` – API tests

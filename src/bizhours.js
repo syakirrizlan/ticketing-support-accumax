@@ -1,13 +1,10 @@
 /* Office-hours arithmetic for the SLA clocks. Shared by the server (require)
-   and the browser (served as /bizhours.js -> window.BizHours) so both count
+   and the browser (window.BizHours, see the end of this file) so both count
    time the same way. Weekends and public holidays count as no time.
 
    Office time is a fixed UTC offset, so results do not depend on the time
    zone of the machine running the code (cloud servers run in UTC). */
-(function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else root.BizHours = factory();
-})(typeof self !== 'undefined' ? self : this, function () {
+function factory() {
   'use strict';
   // Change office hours here. days: 0 = Sunday … 6 = Saturday.
   // utcOffsetMinutes 480 = Malaysia time (UTC+8, no daylight saving).
@@ -62,4 +59,9 @@
   }
 
   return { CONFIG: CONFIG, setHolidays: setHolidays, between: between, add: add, remainingSeconds: remainingSeconds };
-});
+}
+
+module.exports = factory();
+// The same function, as text, is what the browser runs: the server sends this
+// at /bizhours.js. (factory must stay self-contained: no outside variables.)
+module.exports.BROWSER_SOURCE = `window.BizHours = (${factory.toString()})();\n`;

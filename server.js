@@ -1,9 +1,10 @@
 'use strict';
+const express = require('express');
 const path = require('node:path');
 const os = require('node:os');
 const { openDb } = require('./src/db');
 const { ensureAdmin } = require('./src/auth');
-const { createApp } = require('./src/app');
+const { createApp } = require('./src/api');
 
 // Vercel's Neon integration provides DATABASE_URL (POSTGRES_URL on older setups).
 const DATABASE_URL = process.env.DATABASE_URL || process.env.POSTGRES_URL || '';
@@ -30,21 +31,28 @@ function ready() {
   return pending;
 }
 
-const app = createApp(ready);
+// The Express app Vercel looks for in this file; all routes live in src/api.js.
+const app = express();
+const routes = createApp(ready);
+app.disable('x-powered-by');
 // Behind Vercel's proxy the visitor's address arrives in X-Forwarded-For.
-if (ON_VERCEL || process.env.TRUST_PROXY) app.set('trust proxy', Number(process.env.TRUST_PROXY) || 1);
+if (ON_VERCEL || process.env.TRUST_PROXY) {
+  for (const a of [app, routes]) a.set('trust proxy', Number(process.env.TRUST_PROXY) || 1);
+}
+app.use(routes);
 
 // Vercel imports this file and calls the app itself; run directly, it listens.
 if (require.main === module) {
   const PORT = Number(process.env.PORT) || 3000;
-  ready().then(() => {
-    app.listen(PORT, () => {
-      console.log(`Remote support ticketing running at http://localhost:${PORT}`);
-      for (const list of Object.values(os.networkInterfaces())) {
-        for (const a of list || []) if (a.family === 'IPv4' && !a.internal) console.log(`  on the office network: http://${a.address}:${PORT}`);
-      }
-    });
-  }).catch((e) => { console.error(e.setup ? e.message : e); process.exit(1); });
+  app.listen(PORT, () => {
+    console.log(`Remote support ticketing running at http://localhost:${PORT}`);
+    for (const list of Object.values(os.networkInterfaces())) {
+      for (const a of list || []) if (a.family === 'IPv4' && !a.internal) console.log(`  on the office network: http://${a.address}:${PORT}`);
+    }
+  });
+  // Connect now so a first-run admin password is printed straight away. A failure
+  // here never stops the server: the site explains what is missing instead.
+  ready().catch((e) => console.error(e.setup ? e.message : e));
 }
 
 module.exports = app;
