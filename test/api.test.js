@@ -1,11 +1,14 @@
 'use strict';
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { openDb } = require('../src/db');
 const { hashPassword } = require('../src/auth');
 const { createApp } = require('../src/app');
 
-let server, base;
+let server, base, db, uploadDir;
 const jars = { admin: '', eng: '' };
 
 async function call(who, method, url, body) {
@@ -23,16 +26,17 @@ async function call(who, method, url, body) {
 }
 
 before(async () => {
-  const db = openDb(':memory:');
+  db = openDb(':memory:');
+  uploadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rsd-test-'));
   const add = db.prepare('INSERT INTO users (username, name, role, password_hash, created_at) VALUES (?,?,?,?,?)');
   add.run('admin', 'Admin', 'admin', hashPassword('admin-pass-1'), new Date().toISOString());
   add.run('eng', 'Engineer One', 'engineer', hashPassword('eng-pass-12'), new Date().toISOString());
-  server = createApp(db).listen(0);
+  server = createApp(db, { uploadDir }).listen(0);
   base = `http://127.0.0.1:${server.address().port}`;
   assert.equal((await call('admin', 'POST', '/api/auth/login', { username: 'admin', password: 'admin-pass-1' })).status, 200);
   assert.equal((await call('eng', 'POST', '/api/auth/login', { username: 'eng', password: 'eng-pass-12' })).status, 200);
 });
-after(() => server.close());
+after(() => { server.close(); fs.rmSync(uploadDir, { recursive: true, force: true }); });
 
 test('rejects unauthenticated and bad logins', async () => {
   assert.equal((await call(null, 'GET', '/api/tickets')).status, 401);
@@ -117,4 +121,85 @@ test('only the owner or an admin can end a session', async () => {
 test('non-JSON writes are refused', async () => {
   const res = await fetch(base + '/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: 'x' });
   assert.equal(res.status, 415);
+});
+
+test('SLA clocks: response, overdue, pause while pending client, met/breached', async () => {
+  const c = await call('eng', 'POST', '/api/clients', { name: 'SLA Co' });
+  const mk = async () => (await call('eng', 'POST', '/api/tickets',
+    { client_id: c.body.id, title: 'sla', category: 'Other', priority: 'critical' })).body;
+  const age = (id, minutes) => db.prepare('UPDATE tickets SET created_at = ? WHERE id = ?')
+    .run(new Date(Date.now() - minutes * 60e3).toISOString(), id);
+  const get = async (id) => (await call('eng', 'GET', `/api/tickets/${id}`)).body.sla;
+
+  // critical = respond in 15 min, resolve in 4 h
+  const a = await mk();
+  assert.equal(a.sla.response.state, 'on_track');
+  assert.equal(a.sla.resolution.target_minutes, 240);
+  age(a.id, 20);
+  assert.equal((await get(a.id)).response.state, 'overdue');
+  const overdue = await call('eng', 'GET', '/api/tickets?sla=overdue');
+  assert.deepEqual(overdue.body.map((t) => t.id), [a.id]);
+  assert.equal((await call('eng', 'GET', '/api/dashboard')).body.sla_overdue, 1);
+  await call('eng', 'POST', `/api/tickets/${a.id}/comments`, { body: 'on it' });
+  assert.equal((await get(a.id)).response.state, 'breached'); // answered, but late
+
+  // pending client stops the resolution clock
+  const b = await mk();
+  await call('eng', 'PATCH', `/api/tickets/${b.id}`, { status: 'pending_client' });
+  let sla = await get(b.id);
+  assert.equal(sla.response.state, 'met');
+  assert.equal(sla.resolution.state, 'paused');
+  // pretend it was opened 5 h ago and has been waiting on the client for 3 h of that
+  age(b.id, 300);
+  db.prepare('UPDATE tickets SET paused_at = ? WHERE id = ?').run(new Date(Date.now() - 180 * 60e3).toISOString(), b.id);
+  await call('eng', 'PATCH', `/api/tickets/${b.id}`, { status: 'resolved' });
+  sla = await get(b.id);
+  assert.equal(sla.resolution.state, 'met'); // 5 h elapsed - 3 h paused = 2 h < 4 h
+
+  const d = await mk();
+  age(d.id, 300);
+  await call('eng', 'PATCH', `/api/tickets/${d.id}`, { status: 'resolved' });
+  assert.equal((await get(d.id)).resolution.state, 'breached');
+
+  // only admins change targets
+  const policy = (await call('eng', 'GET', '/api/sla')).body;
+  assert.equal((await call('eng', 'PUT', '/api/sla', policy)).status, 403);
+  policy.critical.resolution_minutes = 600;
+  assert.equal((await call('admin', 'PUT', '/api/sla', policy)).status, 200);
+  assert.equal((await get(d.id)).resolution.state, 'met');
+  policy.critical.resolution_minutes = 5;
+  assert.equal((await call('admin', 'PUT', '/api/sla', policy)).status, 400);
+});
+
+test('attachments: upload, download, delete', async () => {
+  const c = await call('eng', 'POST', '/api/clients', { name: 'Files Co' });
+  const t = await call('eng', 'POST', '/api/tickets', { client_id: c.body.id, title: 'f', category: 'Other', priority: 'low' });
+  const send = (who, name, body) => fetch(`${base}/api/tickets/${t.body.id}/attachments?name=${encodeURIComponent(name)}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/octet-stream', Cookie: jars[who] || '' }, body,
+  });
+  assert.equal((await send(null, 'x.txt', 'hi')).status, 401);
+  assert.equal((await send('eng', 'x.txt', '')).status, 400);
+  const bytes = Buffer.from([0, 1, 2, 250, 251, 252]);
+  const up = await send('eng', '../../evil/error log.bin', bytes);
+  assert.equal(up.status, 201);
+  const meta = await up.json();
+  assert.equal(meta.filename, 'error log.bin'); // path stripped
+  assert.equal(fs.readdirSync(uploadDir).length, 1);
+
+  const detail = (await call('eng', 'GET', `/api/tickets/${t.body.id}`)).body;
+  assert.equal(detail.attachments.length, 1);
+  assert.equal(detail.attachments[0].size, 6);
+
+  const dl = await fetch(`${base}/api/attachments/${meta.id}`, { headers: { Cookie: jars.eng } });
+  assert.equal(dl.status, 200);
+  assert.match(dl.headers.get('content-disposition'), /^attachment/);
+  assert.deepEqual(Buffer.from(await dl.arrayBuffer()), bytes);
+  assert.equal((await fetch(`${base}/api/attachments/${meta.id}`)).status, 401);
+
+  const big = await send('eng', 'big.bin', Buffer.alloc(21 * 1024 * 1024));
+  assert.equal(big.status, 413);
+
+  assert.equal((await call('eng', 'DELETE', `/api/attachments/${meta.id}`, {})).status, 200);
+  assert.equal(fs.readdirSync(uploadDir).length, 0);
+  assert.equal((await call('eng', 'DELETE', `/api/attachments/${meta.id}`, {})).status, 404);
 });

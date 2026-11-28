@@ -2,6 +2,7 @@
 const { DatabaseSync } = require('node:sqlite');
 const fs = require('node:fs');
 const path = require('node:path');
+const { DEFAULT_POLICY } = require('./sla');
 
 const SCHEMA = `
 PRAGMA foreign_keys = ON;
@@ -48,7 +49,10 @@ CREATE TABLE IF NOT EXISTS tickets (
   created_by      INTEGER NOT NULL REFERENCES users(id),
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL,
-  closed_at       TEXT
+  closed_at       TEXT,
+  first_response_at TEXT,
+  paused_at       TEXT,
+  paused_seconds  INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status);
 CREATE INDEX IF NOT EXISTS idx_tickets_client ON tickets(client_id);
@@ -78,13 +82,41 @@ CREATE TABLE IF NOT EXISTS activity (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_activity_ticket ON activity(ticket_id);
+
+CREATE TABLE IF NOT EXISTS attachments (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  ticket_id   INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  user_id     INTEGER NOT NULL REFERENCES users(id),
+  filename    TEXT NOT NULL,
+  size        INTEGER NOT NULL,
+  stored_name TEXT NOT NULL UNIQUE,
+  created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_attachments_ticket ON attachments(ticket_id);
+
+CREATE TABLE IF NOT EXISTS sla_policy (
+  priority           TEXT PRIMARY KEY,
+  response_minutes   INTEGER NOT NULL,
+  resolution_minutes INTEGER NOT NULL
+);
 `;
+
+/** Adds columns introduced after the first release to databases created before them. */
+function migrate(db) {
+  const cols = new Set(db.prepare('PRAGMA table_info(tickets)').all().map((c) => c.name));
+  if (!cols.has('first_response_at')) db.exec('ALTER TABLE tickets ADD COLUMN first_response_at TEXT');
+  if (!cols.has('paused_at')) db.exec('ALTER TABLE tickets ADD COLUMN paused_at TEXT');
+  if (!cols.has('paused_seconds')) db.exec('ALTER TABLE tickets ADD COLUMN paused_seconds INTEGER NOT NULL DEFAULT 0');
+}
 
 function openDb(file) {
   if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   if (file !== ':memory:') db.exec('PRAGMA journal_mode = WAL;');
   db.exec(SCHEMA);
+  migrate(db);
+  const seed = db.prepare('INSERT OR IGNORE INTO sla_policy (priority, response_minutes, resolution_minutes) VALUES (?,?,?)');
+  for (const [priority, p] of Object.entries(DEFAULT_POLICY)) seed.run(priority, p.response_minutes, p.resolution_minutes);
   return db;
 }
 

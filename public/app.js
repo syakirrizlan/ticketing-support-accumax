@@ -20,6 +20,29 @@ function fmtClock(sec) {
   sec = Math.max(0, Math.floor(sec));
   return `${pad(Math.floor(sec / 3600))}:${pad(Math.floor((sec % 3600) / 60))}:${pad(sec % 60)}`;
 }
+function fmtSpan(sec) {
+  sec = Math.max(0, Math.floor(sec));
+  const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
+  if (d >= 2) return `${d}d ${h}h`;
+  if (d || h) return `${d * 24 + h}h ${pad(m)}m`;
+  return m ? `${m}m` : '<1m';
+}
+function fmtSize(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+// SLA chips. Running clocks carry data-due so the ticker below keeps them current.
+const SLA_DONE = { met: 'Met', breached: 'Breached', paused: 'Paused' };
+const slaRunningText = (remaining) => (remaining < 0 ? `Overdue ${fmtSpan(-remaining)}` : `${fmtSpan(remaining)} left`);
+function slaChip(t, prefix = '') {
+  if (!t) return '';
+  if (SLA_DONE[t.state]) return `<span class="badge s-${t.state}">${esc(prefix)}${SLA_DONE[t.state]}</span>`;
+  return `<span class="badge s-${t.state}" data-due="${esc(t.due_at)}" data-target="${t.target_minutes}" data-prefix="${esc(prefix)}">${esc(prefix)}${slaRunningText(t.remaining_seconds)}</span>`;
+}
+// One chip per ticket for lists: the response clock until someone picks it up, then the resolution clock.
+const slaSummary = (sla) => (!sla ? '' : ['met', 'breached'].includes(sla.response.state)
+  ? slaChip(sla.resolution) : slaChip(sla.response, 'Respond: '));
 const options = (list, selected, { blank } = {}) =>
   (blank !== undefined ? `<option value="">${esc(blank)}</option>` : '') +
   list.map((o) => {
@@ -30,10 +53,11 @@ const options = (list, selected, { blank } = {}) =>
 const localInput = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 
 async function api(method, url, body) {
+  const isFile = body instanceof Blob;
   const res = await fetch(`/api${url}`, {
     method,
-    headers: body ? { 'Content-Type': 'application/json' } : {},
-    body: body ? JSON.stringify(body) : undefined,
+    headers: body ? { 'Content-Type': isFile ? 'application/octet-stream' : 'application/json' } : {},
+    body: isFile ? body : body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && state.me) { state.me = null; renderLogin(); }
@@ -87,6 +111,12 @@ setInterval(() => {
   for (const el of document.querySelectorAll('[data-since]')) {
     el.textContent = fmtClock((Date.now() - new Date(el.dataset.since).getTime()) / 1000);
   }
+  for (const el of document.querySelectorAll('[data-due]')) {
+    const remaining = (new Date(el.dataset.due).getTime() - Date.now()) / 1000;
+    const state = remaining < 0 ? 'overdue' : remaining < Number(el.dataset.target) * 60 * 0.2 ? 'due_soon' : 'on_track';
+    el.className = `badge s-${state}`;
+    el.textContent = el.dataset.prefix + slaRunningText(remaining);
+  }
 }, 1000);
 const timer = (iso) => `<span class="mono" data-since="${esc(iso)}">${fmtClock((Date.now() - new Date(iso).getTime()) / 1000)}</span>`;
 
@@ -94,7 +124,7 @@ const timer = (iso) => `<span class="mono" data-since="${esc(iso)}">${fmtClock((
 const NAV = [['#/', 'Dashboard'], ['#/tickets', 'Tickets'], ['#/sessions', 'Remote sessions'], ['#/clients', 'Clients']];
 
 function renderShell() {
-  const nav = [...NAV, ...(state.me.role === 'admin' ? [['#/users', 'Users']] : [])];
+  const nav = [...NAV, ...(state.me.role === 'admin' ? [['#/users', 'Admin']] : [])];
   $('#app').innerHTML = `
     <div class="shell">
       <nav class="side">
@@ -129,6 +159,7 @@ async function route() {
   const section = '#/' + (pathPart.split('/')[1] || '');
   for (const a of document.querySelectorAll('[data-nav]')) a.classList.toggle('on', a.dataset.nav === section);
   const view = $('#view');
+  view.onpaste = null;
   for (const [re, fn] of routes) {
     const m = re.exec(pathPart);
     if (!m) continue;
@@ -182,13 +213,14 @@ function renderLogin() {
 function ticketTable(tickets, emptyText) {
   if (!tickets.length) return `<div class="empty">${esc(emptyText)}</div>`;
   return `<div class="table-wrap"><table>
-    <thead><tr><th>Ticket</th><th>Client</th><th>Status</th><th>Priority</th><th>Assignee</th><th class="nowrap">Remote time</th><th>Updated</th></tr></thead>
+    <thead><tr><th>Ticket</th><th>Client</th><th>Status</th><th>Priority</th><th>SLA</th><th>Assignee</th><th class="nowrap">Remote time</th><th>Updated</th></tr></thead>
     <tbody>${tickets.map((t) => `
       <tr class="link" data-href="#/tickets/${t.id}">
         <td><a href="#/tickets/${t.id}"><b>${esc(t.number)}</b></a> ${t.active_sessions ? '<span class="live-dot small">LIVE</span>' : ''}<br>${esc(t.title)}</td>
         <td>${esc(t.client_name)}</td>
         <td>${badge(t.status)}</td>
         <td>${badge(t.priority)}</td>
+        <td class="nowrap">${slaSummary(t.sla)}</td>
         <td>${t.assignee_name ? esc(t.assignee_name) : '<span class="muted">Unassigned</span>'}</td>
         <td class="nowrap">${t.session_count ? `${fmtDuration(t.total_seconds)} <span class="muted small">· ${t.session_count}</span>` : '<span class="muted">—</span>'}</td>
         <td class="nowrap muted">${fmtDate(t.updated_at)}</td>
@@ -236,6 +268,7 @@ async function viewDashboard(view) {
       <div class="stat"><div class="n">${s.open}</div><div class="l">Open</div></div>
       <div class="stat"><div class="n">${s.in_progress}</div><div class="l">In progress</div></div>
       <div class="stat"><div class="n">${s.pending_client}</div><div class="l">Pending client</div></div>
+      <a class="stat${d.sla_overdue ? ' live' : ''}" href="#/tickets?status=active&sla=overdue"><div class="n">${d.sla_overdue}</div><div class="l">SLA overdue</div></a>
       <div class="stat"><div class="n">${d.unassigned}</div><div class="l">Unassigned</div></div>
       <div class="stat"><div class="n">${fmtDuration(d.month.seconds)}</div><div class="l">Remote time this month · ${d.month.sessions} sessions</div></div>
     </div>
@@ -268,7 +301,7 @@ async function viewDashboard(view) {
 async function viewTickets(view, params) {
   const f = {
     q: params.get('q') || '', status: params.get('status') ?? 'active',
-    client_id: params.get('client_id') || '', assignee_id: params.get('assignee_id') || '', priority: params.get('priority') || '',
+    client_id: params.get('client_id') || '', assignee_id: params.get('assignee_id') || '', priority: params.get('priority') || '', sla: params.get('sla') || '',
   };
   const [tickets, clients] = await Promise.all([
     api('GET', `/tickets?${new URLSearchParams(Object.entries(f).filter(([, v]) => v))}`),
@@ -293,6 +326,7 @@ async function viewTickets(view, params) {
         ${options(state.meta.engineers, f.assignee_id)}
       </select>
       <select name="priority" aria-label="Priority">${options(state.meta.priorities, f.priority, { blank: 'Any priority' })}</select>
+      <select name="sla" aria-label="SLA"><option value="">Any SLA</option><option value="overdue"${f.sla === 'overdue' ? ' selected' : ''}>SLA overdue</option></select>
     </form>
     <div class="card flush">${ticketTable(tickets, 'No tickets match these filters.')}</div>`;
   const form = $('#filters');
@@ -353,6 +387,8 @@ const ACTIVITY_TEXT = {
   session_start: (a) => `started a remote session (${a.body})`,
   session_end: (a) => `ended the remote session — ${a.body}`,
   session_logged: (a) => `logged a past remote session (${a.body})`,
+  attachment: (a) => `attached ${a.body}`,
+  attachment_removed: (a) => `removed attachment ${a.body}`,
 };
 
 async function viewTicket(view, id) {
@@ -391,6 +427,21 @@ async function viewTicket(view, id) {
             </div>`).join('') : '<div class="empty">No remote session yet. Press “Start remote session” when you connect.</div>'}
         </div>
         <div class="card">
+          <h2>Attachments <span class="muted">· ${t.attachments.length}</span></h2>
+          ${t.attachments.length ? `<ul class="files">${t.attachments.map((a) => `
+            <li>
+              <a href="/api/attachments/${a.id}" download="${esc(a.filename)}">${esc(a.filename)}</a>
+              <span class="muted small">${fmtSize(a.size)} · ${esc(a.user_name)} · ${fmtDate(a.created_at)}</span>
+              <span class="grow"></span>
+              ${a.user_id === state.me.id || state.me.role === 'admin' ? `<button class="sm" data-remove="${a.id}">Remove</button>` : ''}
+            </li>`).join('')}</ul>` : ''}
+          <label class="drop" id="drop">
+            <input type="file" id="files" multiple class="hidden">
+            <span><b>Choose files</b>, drop them here, or paste a screenshot (Ctrl+V)</span>
+            <span class="muted small">Screenshots, logs, backups — up to 20 MB each</span>
+          </label>
+        </div>
+        <div class="card">
           <h2>Activity</h2>
           <form class="form" id="comment">
             <textarea name="body" required maxlength="5000" placeholder="Add a note — call with client, findings, next step…"></textarea>
@@ -411,6 +462,13 @@ async function viewTicket(view, id) {
           <label>Status <select data-field="status">${options(state.meta.statuses, t.status)}</select></label>
           <label>Priority <select data-field="priority">${options(state.meta.priorities, t.priority)}</select></label>
           <label>Assignee <select data-field="assignee_id">${options(state.meta.engineers, t.assignee_id, { blank: 'Unassigned' })}</select></label>
+        </div>
+        <div class="card">
+          <h2>SLA</h2>
+          <dl class="kv">
+            <dt>First response</dt><dd>${slaChip(t.sla.response)}<br><span class="muted small">target ${fmtSpan(t.sla.response.target_minutes * 60)} · due ${fmtDate(t.sla.response.due_at)}</span></dd>
+            <dt>Resolution</dt><dd>${slaChip(t.sla.resolution)}<br><span class="muted small">target ${fmtSpan(t.sla.resolution.target_minutes * 60)} · ${t.sla.resolution.state === 'paused' ? 'clock stopped while pending client' : `due ${fmtDate(t.sla.resolution.due_at)}`}</span></dd>
+          </dl>
         </div>
         <div class="card">
           <h2>Ticket</h2>
@@ -444,6 +502,35 @@ async function viewTicket(view, id) {
       } catch (err) { toast(err.message); }
       reload();
     };
+  }
+  // attachments: file picker, drag and drop, or paste
+  const uploadFiles = async (files) => {
+    if (!files.length) return;
+    let done = 0;
+    for (const file of files) {
+      try {
+        if (file.size > 20 * 1024 * 1024) throw new Error(`${file.name} is larger than 20 MB`);
+        const name = file.name || `pasted-${Date.now()}.png`;
+        await api('POST', `/tickets/${id}/attachments?name=${encodeURIComponent(name)}`, file);
+        done++;
+      } catch (err) { toast(err.message); }
+    }
+    if (done) toast(done === 1 ? 'File attached' : `${done} files attached`);
+    reload();
+  };
+  const drop = $('#drop');
+  $('#files').onchange = (e) => uploadFiles([...e.target.files]);
+  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
+  drop.ondragleave = () => drop.classList.remove('over');
+  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); uploadFiles([...e.dataTransfer.files]); };
+  view.onpaste = (e) => {
+    const files = [...(e.clipboardData?.files || [])];
+    if (files.length) { e.preventDefault(); uploadFiles(files); }
+  };
+  for (const btn of view.querySelectorAll('[data-remove]')) {
+    const a = t.attachments.find((x) => x.id === Number(btn.dataset.remove));
+    btn.onclick = () => openDialog('Remove attachment', `<p>Remove <b>${esc(a.filename)}</b> from this ticket? The file is deleted.</p>`,
+      'Remove', async () => { await api('DELETE', `/attachments/${a.id}`, {}); toast('Attachment removed'); reload(); }, { danger: true });
   }
   $('#comment').onsubmit = async (e) => {
     e.preventDefault();
@@ -584,11 +671,11 @@ async function viewClients(view) {
 
 // ---- users (admin) ---------------------------------------------------------
 async function viewUsers(view) {
-  const users = await api('GET', '/users');
+  const [users, sla] = await Promise.all([api('GET', '/users'), api('GET', '/sla')]);
   const refresh = async () => { state.meta = await api('GET', '/meta'); viewUsers(view); };
   view.innerHTML = `
     <div class="head">
-      <div class="grow"><h1>Users</h1><div class="sub">Engineers and admins who can sign in</div></div>
+      <div class="grow"><h1>Admin</h1><div class="sub">Engineers who can sign in, and SLA targets</div></div>
       <button class="primary" data-action="new">+ New user</button>
     </div>
     <div class="card flush"><div class="table-wrap"><table>
@@ -600,7 +687,35 @@ async function viewUsers(view) {
           <td>${u.active ? '<span class="badge b-resolved">Active</span>' : '<span class="badge">Disabled</span>'}</td>
           <td class="right"><button class="sm" data-edit="${u.id}">Edit</button></td>
         </tr>`).join('')}
-      </tbody></table></div></div>`;
+      </tbody></table></div></div>
+    <br>
+    <form class="card form" id="sla">
+      <div><h2>SLA targets</h2>
+        <div class="muted">Counted in calendar time from when the ticket is opened. The resolution clock stops while a ticket is pending client.</div></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Priority</th><th>First response within (minutes)</th><th>Resolved within (hours)</th></tr></thead>
+        <tbody>${state.meta.priorities.slice().reverse().map((p) => `
+          <tr><td>${badge(p)}</td>
+            <td><input class="num" type="number" min="1" step="1" required name="${p}.response" aria-label="${p} response minutes" value="${sla[p].response_minutes}"></td>
+            <td><input class="num" type="number" min="0.25" step="0.25" required name="${p}.resolution" aria-label="${p} resolution hours" value="${sla[p].resolution_minutes / 60}"></td>
+          </tr>`).join('')}
+        </tbody></table></div>
+      <div class="error" role="alert"></div>
+      <div class="actions"><button class="primary" type="submit">Save SLA targets</button></div>
+    </form>`;
+  $('#sla').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    const body = Object.fromEntries(state.meta.priorities.map((p) => [p, {
+      response_minutes: Math.round(Number(f[`${p}.response`])),
+      resolution_minutes: Math.round(Number(f[`${p}.resolution`]) * 60),
+    }]));
+    try {
+      await api('PUT', '/sla', body);
+      $('.error', e.target).textContent = '';
+      toast('SLA targets saved');
+    } catch (err) { $('.error', e.target).textContent = err.message; }
+  };
   $('[data-action=new]', view).onclick = () => openDialog('New user', `
     <div class="grid2">
       <label>Full name <input name="name" required maxlength="120"></label>

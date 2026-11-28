@@ -10,16 +10,34 @@ which client, when, for how long, with what tool, and what the outcome was.
 
 - **Tickets** – client, issue, category, priority, status, assignee, who asked and how (`RS-00001` numbering)
 - **Remote sessions** – live timer per session, tool / machine / remote ID / purpose, mandatory work summary and outcome on end; past sessions can be logged afterwards
-- **Dashboard** – live sessions right now, ticket counts, your open tickets, remote time this month
+- **SLA timers** – a first-response clock and a resolution clock on every ticket, with targets per priority (see below)
+- **Attachments** – screenshots, logs and other files on a ticket: pick, drag in, or paste a screenshot (20 MB per file)
+- **Dashboard** – live sessions right now, SLA-overdue tickets, ticket counts, your open tickets, remote time this month
 - **Session log** – filter by engineer, client and date; export to CSV (for reports or billing)
 - **Clients** – contact details and notes per client
 - **Activity timeline** – notes plus an automatic audit trail on every ticket
-- **Users** – admin and engineer roles, password sign-in
+- **Admin** – engineer accounts (admin and engineer roles, password sign-in) and SLA targets
 
 Rules the app enforces: starting a session moves an open ticket to *In progress*
 and assigns it to you if unassigned; a ticket cannot be resolved or closed while
 a session is still live; only the engineer who started a session (or an admin)
 can end it.
+
+## SLA timers
+
+| Priority | First response within | Resolved within |
+| --- | --- | --- |
+| Critical | 15 min | 4 h |
+| High | 1 h | 8 h |
+| Medium | 4 h | 24 h |
+| Low | 8 h | 72 h |
+
+These are starting values; an admin can change them under **Admin → SLA targets**.
+
+- Both clocks start when the ticket is opened and run in calendar time (nights and weekends count).
+- The response clock stops at the first engineer action: a note, a remote session, or a status change.
+- The resolution clock stops when the ticket is resolved or closed, and does not count time spent in *Pending client*.
+- Chips turn amber when less than 20% of the target is left and red when overdue. The ticket list can be filtered to *SLA overdue*.
 
 ## Run it
 
@@ -30,7 +48,9 @@ npm install
 npm start
 ```
 
-Open http://localhost:3000. On first run an `admin` account is created and its
+Open http://localhost:3000. Other PCs on the office network use the
+`http://<this-pc-ip>:3000` address printed at start-up (allow the port through
+the PC's firewall if they cannot connect). On first run an `admin` account is created and its
 generated password is printed once in the terminal — sign in, change it via
 **Password**, then add your engineers under **Users**.
 
@@ -39,13 +59,17 @@ generated password is printed once in the terminal — sign in, change it via
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `PORT` | `3000` | HTTP port |
-| `DB_FILE` | `data/support.db` | SQLite database file — back this file up |
+| `DB_FILE` | `data/support.db` | SQLite database file |
+| `UPLOAD_DIR` | `uploads/` next to the database | Where attachment files are stored |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | `admin` / generated | First admin account (first run only) |
 | `NODE_ENV=production` | – | Marks the login cookie `Secure` (use behind HTTPS) |
 | `TRUST_PROXY` | – | Set to `1` when behind a reverse proxy |
 
-For anything beyond a trusted office network, put it behind an HTTPS reverse
-proxy and set `NODE_ENV=production`.
+**Backup:** copy the whole `data/` folder (database plus attachments).
+
+The app is meant for the office network and is for engineers only; there is no
+client login. Do not expose it to the internet as-is — that would need an HTTPS
+reverse proxy and `NODE_ENV=production`.
 
 > Do not store remote-access passwords in tickets, sessions or client notes.
 > The "Remote ID / address" field is for IDs and hostnames only.
@@ -61,6 +85,6 @@ npm test
 ```
 
 - `server.js` – entry point
-- `src/db.js` – schema · `src/auth.js` – passwords and login sessions · `src/app.js` – REST API
+- `src/db.js` – schema · `src/auth.js` – passwords and login sessions · `src/sla.js` – SLA clocks · `src/app.js` – REST API
 - `public/` – single-page UI (plain HTML/CSS/JS, no build step)
 - `test/` – API tests (in-memory database)

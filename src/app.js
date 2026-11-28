@@ -1,8 +1,13 @@
 'use strict';
 const express = require('express');
 const path = require('node:path');
+const fs = require('node:fs');
+const crypto = require('node:crypto');
 const { tx } = require('./db');
 const auth = require('./auth');
+const { computeSla, isOverdue } = require('./sla');
+
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 
 const META = {
   statuses: ['open', 'in_progress', 'pending_client', 'resolved', 'closed'],
@@ -74,7 +79,9 @@ const TICKET_SELECT = `
   JOIN users cb ON cb.id = t.created_by
   LEFT JOIN users a ON a.id = t.assignee_id`;
 
-function createApp(db) {
+function createApp(db, { uploadDir } = {}) {
+  if (!uploadDir) throw new Error('uploadDir is required');
+  fs.mkdirSync(uploadDir, { recursive: true });
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -94,7 +101,9 @@ function createApp(db) {
   // State-changing requests must be JSON: together with the SameSite=Strict
   // cookie this blocks cross-site form posts.
   api.use((req, res, next) => {
-    if (!['GET', 'HEAD'].includes(req.method) && !req.is('application/json')) {
+    const upload = req.method === 'POST' && /^\/tickets\/\d+\/attachments$/.test(req.path)
+      && req.is('application/octet-stream');
+    if (!['GET', 'HEAD'].includes(req.method) && !req.is('application/json') && !upload) {
       return next(new HttpError(415, 'Content-Type must be application/json'));
     }
     res.setHeader('Cache-Control', 'no-store');
@@ -104,7 +113,28 @@ function createApp(db) {
   const addActivity = (ticketId, userId, type, body = '') =>
     db.prepare('INSERT INTO activity (ticket_id, user_id, type, body, created_at) VALUES (?,?,?,?,?)')
       .run(ticketId, userId, type, body, now());
-  const withNo = (t) => t && { ...t, number: ticketNo(t.id) };
+  const getPolicy = () => Object.fromEntries(db.prepare('SELECT * FROM sla_policy').all().map((p) => [p.priority, p]));
+  const decorate = (policy) => (t) => t && { ...t, number: ticketNo(t.id), sla: computeSla(t, policy) };
+  const withNo = (t) => decorate(getPolicy())(t);
+  // The response clock stops the first time an engineer acts on the ticket.
+  const markResponded = (ticketId) =>
+    db.prepare('UPDATE tickets SET first_response_at = COALESCE(first_response_at, ?) WHERE id = ?').run(now(), ticketId);
+  /** Changes status and keeps closed_at and the SLA pause clock in step. Call inside a transaction. */
+  function setStatus(ticketId, nextStatus, userId) {
+    const t = db.prepare('SELECT status, closed_at, paused_at, paused_seconds FROM tickets WHERE id = ?').get(ticketId);
+    if (t.status === nextStatus) return;
+    const ts = now();
+    let pausedAt = t.paused_at, pausedSeconds = t.paused_seconds;
+    if (pausedAt && nextStatus !== 'pending_client') {
+      pausedSeconds += Math.max(0, Math.round((Date.parse(ts) - Date.parse(pausedAt)) / 1000));
+      pausedAt = null;
+    } else if (!pausedAt && nextStatus === 'pending_client') pausedAt = ts;
+    const closedAt = CLOSED.includes(nextStatus) ? (t.closed_at || ts) : null;
+    db.prepare(`UPDATE tickets SET status = ?, closed_at = ?, paused_at = ?, paused_seconds = ?,
+      first_response_at = COALESCE(first_response_at, ?), updated_at = ? WHERE id = ?`)
+      .run(nextStatus, closedAt, pausedAt, pausedSeconds, ts, ts, ticketId);
+    addActivity(ticketId, userId, 'status', `${t.status} → ${nextStatus}`);
+  }
   const getTicket = (id) => {
     const t = db.prepare(`${TICKET_SELECT} WHERE t.id = ?`).get(id);
     if (!t) throw new HttpError(404, 'Ticket not found');
@@ -266,7 +296,9 @@ function createApp(db) {
     }
     const sql = `${TICKET_SELECT} ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
       ORDER BY t.updated_at DESC LIMIT 500`;
-    res.json(db.prepare(sql).all(...args).map(withNo));
+    let rows = db.prepare(sql).all(...args).map(decorate(getPolicy()));
+    if (q.sla === 'overdue') rows = rows.filter((t) => isOverdue(t.sla));
+    res.json(rows);
   });
 
   api.post('/tickets', (req, res) => {
@@ -300,6 +332,8 @@ function createApp(db) {
     const ticket = getTicket(id);
     ticket.client = db.prepare('SELECT * FROM clients WHERE id = ?').get(ticket.client_id);
     ticket.sessions = db.prepare(`${SESSION_SELECT} WHERE s.ticket_id = ? ORDER BY s.started_at DESC`).all(id);
+    ticket.attachments = db.prepare(`SELECT a.id, a.filename, a.size, a.created_at, a.user_id, u.name AS user_name
+      FROM attachments a JOIN users u ON u.id = a.user_id WHERE a.ticket_id = ? ORDER BY a.id DESC`).all(id);
     ticket.activity = db.prepare(`SELECT a.*, u.name AS user_name FROM activity a JOIN users u ON u.id = a.user_id
       WHERE a.ticket_id = ? ORDER BY a.id DESC`).all(id);
     res.json(ticket);
@@ -330,11 +364,10 @@ function createApp(db) {
       throw new HttpError(409, 'End the active remote session before resolving or closing this ticket');
     }
     tx(db, () => {
-      const closedAt = CLOSED.includes(next.status) ? (cur.closed_at || now()) : null;
-      db.prepare(`UPDATE tickets SET title=?, description=?, category=?, priority=?, status=?, requested_by=?,
-        request_channel=?, assignee_id=?, closed_at=?, updated_at=? WHERE id=?`).run(next.title, next.description,
-        next.category, next.priority, next.status, next.requested_by, next.request_channel, next.assignee_id, closedAt, now(), id);
-      if (next.status !== cur.status) addActivity(id, req.user.id, 'status', `${cur.status} → ${next.status}`);
+      db.prepare(`UPDATE tickets SET title=?, description=?, category=?, priority=?, requested_by=?,
+        request_channel=?, assignee_id=?, updated_at=? WHERE id=?`).run(next.title, next.description,
+        next.category, next.priority, next.requested_by, next.request_channel, next.assignee_id, now(), id);
+      setStatus(id, next.status, req.user.id);
       if (next.priority !== cur.priority) addActivity(id, req.user.id, 'priority', `${cur.priority} → ${next.priority}`);
       if (next.assignee_id !== cur.assignee_id) addActivity(id, req.user.id, 'assigned', assigneeName || 'Unassigned');
       if (next.title !== cur.title || next.description !== cur.description || next.category !== cur.category) {
@@ -350,6 +383,7 @@ function createApp(db) {
     const body = str(req.body, 'body', { required: true, max: 5000 });
     tx(db, () => {
       addActivity(id, req.user.id, 'comment', body);
+      markResponded(id);
       db.prepare('UPDATE tickets SET updated_at = ? WHERE id = ?').run(now(), id);
     });
     res.status(201).json({ ok: true });
@@ -387,9 +421,10 @@ function createApp(db) {
       const label = [f.tool, f.target].filter(Boolean).join(' · ');
       addActivity(ticketId, req.user.id, past ? 'session_logged' : 'session_start', label);
       // The first remote session picks the ticket up.
-      const status = !past && ticket.status === 'open' ? 'in_progress' : ticket.status;
-      db.prepare('UPDATE tickets SET status = ?, assignee_id = COALESCE(assignee_id, ?), updated_at = ? WHERE id = ?')
-        .run(status, req.user.id, now(), ticketId);
+      db.prepare('UPDATE tickets SET assignee_id = COALESCE(assignee_id, ?), updated_at = ? WHERE id = ?')
+        .run(req.user.id, now(), ticketId);
+      markResponded(ticketId);
+      if (!past && ticket.status === 'open') setStatus(ticketId, 'in_progress', req.user.id);
       return Number(r.lastInsertRowid);
     });
     res.status(201).json(db.prepare(`${SESSION_SELECT} WHERE s.id = ?`).get(sid));
@@ -410,15 +445,13 @@ function createApp(db) {
       db.prepare('UPDATE remote_sessions SET ended_at = ?, summary = ?, outcome = ? WHERE id = ?')
         .run(now(), summary, outcome, id);
       addActivity(s.ticket_id, req.user.id, 'session_end', outcome.replace(/_/g, ' '));
-      const t = db.prepare('SELECT status, closed_at FROM tickets WHERE id = ?').get(s.ticket_id);
+      const t = db.prepare('SELECT status FROM tickets WHERE id = ?').get(s.ticket_id);
       const others = db.prepare('SELECT COUNT(*) n FROM remote_sessions WHERE ticket_id = ? AND ended_at IS NULL').get(s.ticket_id).n;
       if (ticketStatus && ticketStatus !== t.status) {
         if (CLOSED.includes(ticketStatus) && others > 0) {
           throw new HttpError(409, 'Another remote session is still active on this ticket');
         }
-        const closedAt = CLOSED.includes(ticketStatus) ? (t.closed_at || now()) : null;
-        db.prepare('UPDATE tickets SET status = ?, closed_at = ? WHERE id = ?').run(ticketStatus, closedAt, s.ticket_id);
-        addActivity(s.ticket_id, req.user.id, 'status', `${t.status} → ${ticketStatus}`);
+        setStatus(s.ticket_id, ticketStatus, req.user.id);
       }
       db.prepare('UPDATE tickets SET updated_at = ? WHERE id = ?').run(now(), s.ticket_id);
     });
@@ -456,6 +489,8 @@ function createApp(db) {
 
   // ---- dashboard ---------------------------------------------------------
   api.get('/dashboard', (req, res) => {
+    const policy = getPolicy();
+    const active = db.prepare(`${TICKET_SELECT} WHERE t.status NOT IN ('resolved','closed')`).all().map(decorate(policy));
     const byStatus = Object.fromEntries(META.statuses.map((s) => [s, 0]));
     for (const r of db.prepare('SELECT status, COUNT(*) n FROM tickets GROUP BY status').all()) byStatus[r.status] = r.n;
     const d = new Date();
@@ -465,14 +500,91 @@ function createApp(db) {
       FROM remote_sessions WHERE started_at >= ?`).get(monthStart);
     res.json({
       by_status: byStatus,
+      sla_overdue: active.filter((t) => isOverdue(t.sla)).length,
       unassigned: db.prepare(`SELECT COUNT(*) n FROM tickets WHERE assignee_id IS NULL AND status NOT IN ('resolved','closed')`).get().n,
       month,
       active_sessions: querySessions({ active: '1' }),
       my_tickets: db.prepare(`${TICKET_SELECT} WHERE t.assignee_id = ? AND t.status NOT IN ('resolved','closed')
         ORDER BY CASE t.priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, t.updated_at DESC
-        LIMIT 20`).all(req.user.id).map(withNo),
-      recent_tickets: db.prepare(`${TICKET_SELECT} ORDER BY t.created_at DESC LIMIT 8`).all().map(withNo),
+        LIMIT 20`).all(req.user.id).map(decorate(policy)),
+      recent_tickets: db.prepare(`${TICKET_SELECT} ORDER BY t.created_at DESC LIMIT 8`).all().map(decorate(policy)),
     });
+  });
+
+  // ---- attachments ------------------------------------------------------
+  // The browser sends the raw file as the request body; the name travels in ?name=.
+  api.post('/tickets/:id/attachments', express.raw({ type: 'application/octet-stream', limit: MAX_UPLOAD_BYTES }), (req, res) => {
+    const ticketId = intId(req.params.id);
+    getTicket(ticketId);
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) throw bad('The file is empty');
+    // Keep only the base name and drop control characters.
+    const filename = String(req.query.name || '').split(/[\\/]/).pop().replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 200);
+    if (!filename) throw bad('File name is required');
+    const storedName = crypto.randomBytes(16).toString('hex');
+    const file = path.join(uploadDir, storedName);
+    fs.writeFileSync(file, req.body, { flag: 'wx' });
+    try {
+      const id = tx(db, () => {
+        const r = db.prepare('INSERT INTO attachments (ticket_id, user_id, filename, size, stored_name, created_at) VALUES (?,?,?,?,?,?)')
+          .run(ticketId, req.user.id, filename, req.body.length, storedName, now());
+        addActivity(ticketId, req.user.id, 'attachment', filename);
+        db.prepare('UPDATE tickets SET updated_at = ? WHERE id = ?').run(now(), ticketId);
+        return Number(r.lastInsertRowid);
+      });
+      res.status(201).json({ id, filename, size: req.body.length });
+    } catch (e) {
+      fs.rmSync(file, { force: true });
+      throw e;
+    }
+  });
+
+  api.get('/attachments/:id', (req, res, next) => {
+    const a = db.prepare('SELECT * FROM attachments WHERE id = ?').get(intId(req.params.id));
+    if (!a) throw new HttpError(404, 'Attachment not found');
+    // Always served as a download, never rendered in the app's own origin.
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(a.filename)}`);
+    fs.createReadStream(path.join(uploadDir, a.stored_name))
+      .on('error', () => next(new HttpError(404, 'The file is missing from storage')))
+      .pipe(res);
+  });
+
+  api.delete('/attachments/:id', (req, res) => {
+    const a = db.prepare('SELECT * FROM attachments WHERE id = ?').get(intId(req.params.id));
+    if (!a) throw new HttpError(404, 'Attachment not found');
+    if (a.user_id !== req.user.id && req.user.role !== 'admin') {
+      throw new HttpError(403, 'Only the person who uploaded this file (or an admin) can delete it');
+    }
+    tx(db, () => {
+      db.prepare('DELETE FROM attachments WHERE id = ?').run(a.id);
+      addActivity(a.ticket_id, req.user.id, 'attachment_removed', a.filename);
+    });
+    fs.rmSync(path.join(uploadDir, a.stored_name), { force: true });
+    res.json({ ok: true });
+  });
+
+  // ---- SLA targets -------------------------------------------------------
+  api.get('/sla', (req, res) => res.json(getPolicy()));
+
+  api.put('/sla', adminOnly, (req, res) => {
+    const minutes = (v, name) => {
+      const n = Number(v);
+      if (!Number.isInteger(n) || n < 1 || n > 60 * 24 * 365) throw bad(`${name} must be a whole number of minutes (1 or more)`);
+      return n;
+    };
+    const rows = META.priorities.map((p) => {
+      const e = req.body[p];
+      if (!e || typeof e !== 'object') throw bad(`Targets for ${p} are missing`);
+      const response = minutes(e.response_minutes, `${p} response target`);
+      const resolution = minutes(e.resolution_minutes, `${p} resolution target`);
+      if (resolution < response) throw bad(`${p}: resolution target cannot be shorter than the response target`);
+      return [p, response, resolution];
+    });
+    tx(db, () => {
+      const up = db.prepare('UPDATE sla_policy SET response_minutes = ?, resolution_minutes = ? WHERE priority = ?');
+      for (const [p, response, resolution] of rows) up.run(response, resolution, p);
+    });
+    res.json(getPolicy());
   });
 
   api.use((req, res, next) => next(new HttpError(404, 'Not found')));
@@ -481,10 +593,12 @@ function createApp(db) {
   app.use((err, req, res, next) => {
     const status = err.status || err.statusCode || 500;
     if (status >= 500) console.error(err);
-    res.status(status).json({ error: status >= 500 ? 'Server error' : err.message });
+    const message = err.type === 'entity.too.large' ? `File is too large (max ${MAX_UPLOAD_BYTES / 1024 / 1024} MB)`
+      : status >= 500 ? 'Server error' : err.message;
+    res.status(status).json({ error: message });
   });
 
   return app;
 }
 
-module.exports = { createApp, META };
+module.exports = { createApp, META, MAX_UPLOAD_BYTES };
