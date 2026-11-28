@@ -1,0 +1,120 @@
+'use strict';
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { openDb } = require('../src/db');
+const { hashPassword } = require('../src/auth');
+const { createApp } = require('../src/app');
+
+let server, base;
+const jars = { admin: '', eng: '' };
+
+async function call(who, method, url, body) {
+  const res = await fetch(base + url, {
+    method,
+    headers: { 'Content-Type': 'application/json', Cookie: jars[who] || '' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const setCookie = res.headers.get('set-cookie');
+  if (setCookie && who) jars[who] = setCookie.split(';')[0];
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { /* csv */ }
+  return { status: res.status, body: json, text };
+}
+
+before(async () => {
+  const db = openDb(':memory:');
+  const add = db.prepare('INSERT INTO users (username, name, role, password_hash, created_at) VALUES (?,?,?,?,?)');
+  add.run('admin', 'Admin', 'admin', hashPassword('admin-pass-1'), new Date().toISOString());
+  add.run('eng', 'Engineer One', 'engineer', hashPassword('eng-pass-12'), new Date().toISOString());
+  server = createApp(db).listen(0);
+  base = `http://127.0.0.1:${server.address().port}`;
+  assert.equal((await call('admin', 'POST', '/api/auth/login', { username: 'admin', password: 'admin-pass-1' })).status, 200);
+  assert.equal((await call('eng', 'POST', '/api/auth/login', { username: 'eng', password: 'eng-pass-12' })).status, 200);
+});
+after(() => server.close());
+
+test('rejects unauthenticated and bad logins', async () => {
+  assert.equal((await call(null, 'GET', '/api/tickets')).status, 401);
+  assert.equal((await call(null, 'POST', '/api/auth/login', { username: 'admin', password: 'nope' })).status, 401);
+});
+
+test('engineers cannot manage users', async () => {
+  assert.equal((await call('eng', 'GET', '/api/users')).status, 403);
+  const r = await call('admin', 'POST', '/api/users', { username: 'new.eng', name: 'New', role: 'engineer', password: 'password1' });
+  assert.equal(r.status, 201);
+});
+
+test('full remote support flow', async () => {
+  const client = await call('eng', 'POST', '/api/clients', { name: 'Acme Plant', contact_name: 'Lee' });
+  assert.equal(client.status, 201);
+  assert.equal((await call('eng', 'POST', '/api/clients', { name: 'acme plant' })).status, 409);
+
+  const t = await call('eng', 'POST', '/api/tickets', {
+    client_id: client.body.id, title: 'HMI not updating', category: 'Troubleshooting', priority: 'high',
+  });
+  assert.equal(t.status, 201);
+  assert.equal(t.body.number, 'RS-00001');
+  assert.equal(t.body.status, 'open');
+  const id = t.body.id;
+
+  assert.equal((await call('eng', 'POST', '/api/tickets', { client_id: client.body.id, title: 'x', category: 'Nope', priority: 'high' })).status, 400);
+
+  // starting a session picks the ticket up and assigns it
+  const s = await call('eng', 'POST', `/api/tickets/${id}/sessions`, { tool: 'AnyDesk', target: 'HMI-PC-01' });
+  assert.equal(s.status, 201);
+  assert.equal(s.body.ended_at, null);
+  let detail = (await call('eng', 'GET', `/api/tickets/${id}`)).body;
+  assert.equal(detail.status, 'in_progress');
+  assert.equal(detail.assignee_name, 'Engineer One');
+  assert.equal(detail.active_sessions, 1);
+
+  // cannot resolve while a session is live
+  assert.equal((await call('eng', 'PATCH', `/api/tickets/${id}`, { status: 'resolved' })).status, 409);
+
+  // summary is mandatory when ending
+  assert.equal((await call('eng', 'POST', `/api/sessions/${s.body.id}/end`, { outcome: 'resolved' })).status, 400);
+  const end = await call('eng', 'POST', `/api/sessions/${s.body.id}/end`,
+    { summary: 'Restarted OPC service', outcome: 'resolved', ticket_status: 'resolved' });
+  assert.equal(end.status, 200);
+  assert.ok(end.body.ended_at);
+  assert.equal((await call('eng', 'POST', `/api/sessions/${s.body.id}/end`, { summary: 'x', outcome: 'resolved' })).status, 409);
+
+  detail = (await call('eng', 'GET', `/api/tickets/${id}`)).body;
+  assert.equal(detail.status, 'resolved');
+  assert.ok(detail.closed_at);
+  assert.equal(detail.sessions.length, 1);
+  assert.ok(detail.activity.some((a) => a.type === 'session_end'));
+
+  // closed tickets need reopening before a new live session
+  assert.equal((await call('eng', 'POST', `/api/tickets/${id}/sessions`, { tool: 'RDP' })).status, 409);
+
+  // but a past session can still be logged
+  const past = await call('eng', 'POST', `/api/tickets/${id}/sessions`, {
+    tool: 'RDP', started_at: new Date(Date.now() - 3600e3).toISOString(), ended_at: new Date(Date.now() - 1800e3).toISOString(),
+    summary: 'Follow-up check', outcome: 'resolved',
+  });
+  assert.equal(past.status, 201);
+  assert.equal(past.body.duration_seconds, 1800);
+
+  const csv = await call('eng', 'GET', '/api/sessions.csv');
+  assert.equal(csv.status, 200);
+  assert.match(csv.text, /RS-00001/);
+
+  const dash = await call('eng', 'GET', '/api/dashboard');
+  assert.equal(dash.body.by_status.resolved, 1);
+  assert.equal(dash.body.month.sessions, 2);
+});
+
+test('only the owner or an admin can end a session', async () => {
+  const c = await call('admin', 'POST', '/api/clients', { name: 'Beta Works' });
+  const t = await call('admin', 'POST', '/api/tickets', { client_id: c.body.id, title: 'VPN', category: 'Configuration', priority: 'low' });
+  const s = await call('admin', 'POST', `/api/tickets/${t.body.id}/sessions`, { tool: 'VPN + RDP' });
+  assert.equal((await call('eng', 'POST', `/api/sessions/${s.body.id}/end`, { summary: 'x', outcome: 'resolved' })).status, 403);
+  assert.equal((await call('admin', 'POST', `/api/sessions/${s.body.id}/end`, { summary: 'done', outcome: 'follow_up_needed' })).status, 200);
+});
+
+test('non-JSON writes are refused', async () => {
+  const res = await fetch(base + '/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: 'x' });
+  assert.equal(res.status, 415);
+});
