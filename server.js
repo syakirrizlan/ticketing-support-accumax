@@ -5,23 +5,46 @@ const { openDb } = require('./src/db');
 const { ensureAdmin } = require('./src/auth');
 const { createApp } = require('./src/app');
 
-const PORT = Number(process.env.PORT) || 3000;
-const DB_FILE = process.env.DB_FILE || path.join(__dirname, 'data', 'support.db');
+// Vercel's Neon integration provides DATABASE_URL (POSTGRES_URL on older setups).
+const DATABASE_URL = process.env.DATABASE_URL || process.env.POSTGRES_URL || '';
+const ON_VERCEL = Boolean(process.env.VERCEL);
 
-const db = openDb(DB_FILE);
-ensureAdmin(db);
-
-// Attachments are stored as files next to the database unless UPLOAD_DIR says otherwise.
-const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(path.dirname(DB_FILE), 'uploads');
-
-const app = createApp(db, { uploadDir: UPLOAD_DIR });
-// Set TRUST_PROXY=1 when running behind a reverse proxy so client IPs are correct.
-if (process.env.TRUST_PROXY) app.set('trust proxy', Number(process.env.TRUST_PROXY) || 1);
-
-app.listen(PORT, () => {
-  console.log(`Remote support ticketing running at http://localhost:${PORT}`);
-  // Addresses colleagues on the same office network can use.
-  for (const list of Object.values(os.networkInterfaces())) {
-    for (const a of list || []) if (a.family === 'IPv4' && !a.internal) console.log(`  on the office network: http://${a.address}:${PORT}`);
+async function start() {
+  if (!DATABASE_URL && ON_VERCEL) {
+    const e = new Error('No database is connected. In Vercel, open this project → Storage → add a Neon Postgres database, then redeploy.');
+    e.setup = true;
+    throw e;
   }
-});
+  // No DATABASE_URL on your own PC: keep the data in ./data using the built-in database.
+  const db = await openDb(DATABASE_URL
+    ? { url: DATABASE_URL }
+    : { dataDir: process.env.DATA_DIR || path.join(__dirname, 'data', 'pgdata') });
+  await ensureAdmin(db);
+  return db;
+}
+
+// Connect once per server instance; if it fails, try again on the next request.
+let pending = null;
+function ready() {
+  if (!pending) pending = start().catch((e) => { pending = null; throw e; });
+  return pending;
+}
+
+const app = createApp(ready);
+// Behind Vercel's proxy the visitor's address arrives in X-Forwarded-For.
+if (ON_VERCEL || process.env.TRUST_PROXY) app.set('trust proxy', Number(process.env.TRUST_PROXY) || 1);
+
+// Vercel imports this file and calls the app itself; run directly, it listens.
+if (require.main === module) {
+  const PORT = Number(process.env.PORT) || 3000;
+  ready().then(() => {
+    app.listen(PORT, () => {
+      console.log(`Remote support ticketing running at http://localhost:${PORT}`);
+      for (const list of Object.values(os.networkInterfaces())) {
+        for (const a of list || []) if (a.family === 'IPv4' && !a.internal) console.log(`  on the office network: http://${a.address}:${PORT}`);
+      }
+    });
+  }).catch((e) => { console.error(e.setup ? e.message : e); process.exit(1); });
+}
+
+module.exports = app;

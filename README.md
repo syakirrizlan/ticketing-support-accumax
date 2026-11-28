@@ -11,7 +11,7 @@ which client, when, for how long, with what tool, and what the outcome was.
 - **Tickets** – client, issue, category, priority, status, assignee, who asked and how (`RS-00001` numbering)
 - **Remote sessions** – live timer per session, tool / machine / remote ID / purpose, mandatory work summary and outcome on end; past sessions can be logged afterwards
 - **SLA timers** – a first-response clock and a resolution clock on every ticket, with targets per priority (see below)
-- **Attachments** – screenshots, logs and other files on a ticket: pick, drag in, or paste a screenshot (20 MB per file)
+- **Attachments** – screenshots, logs and other files on a ticket: pick, drag in, or paste a screenshot (4 MB per file on Vercel, 20 MB locally)
 - **Dashboard** – live sessions right now, SLA-overdue tickets, ticket counts, your open tickets, remote time this month
 - **Session log** – filter by engineer, client and date; export to CSV (for reports or billing)
 - **Clients** – contact details and notes per client
@@ -42,7 +42,7 @@ These are starting values; an admin can change them under **Admin → SLA target
 - The response clock stops at the first engineer action: a note, a remote session, or a status change.
 - The resolution clock stops when the ticket is resolved or closed, and does not count office time spent in *Pending client*.
 - Chips turn amber when less than 20% of the target is left and red when overdue. The ticket list can be filtered to *SLA overdue*.
-- Office hours are set in `public/bizhours.js` (`CONFIG`) and use the time zone of the PC running the app, so set that PC's clock and time zone correctly.
+- Office hours and their time zone (Malaysia time, UTC+8) are set in `src/bizhours.js` (`CONFIG`).
 
 ### Public holidays
 
@@ -59,9 +59,31 @@ An admin maintains the calendar under **Admin → Public holidays**:
 
 Changing the calendar immediately re-times every open ticket.
 
-## Run it
+## Deploy on Vercel
 
-Requires Node.js 22.13 or newer. The database is a single SQLite file, so there is nothing else to install.
+The app runs on Vercel as an Express function with a hosted Postgres database.
+Vercel has no permanent disk, so everything (tickets, sessions, attachments) is
+stored in Postgres.
+
+1. **Database** – in the Vercel project open **Storage → Create Database → Neon (Postgres)**, choose the **Singapore** region, and connect it to the project. This adds the `DATABASE_URL` environment variable.
+2. **Admin password** – in **Settings → Environment Variables** add `ADMIN_PASSWORD` (10+ characters). It is used once, to create the `admin` account on the first request.
+3. **Redeploy** – so the new variables take effect. Tables are created automatically on first use.
+4. Open the site, sign in as `admin`, change the password under **Password**, then add engineers under **Admin**.
+
+Until steps 1–2 are done the site shows an "Almost there" page saying what is missing.
+
+Things to know about the hosted setup:
+
+- **It is on the public internet.** Anyone with the link reaches the sign-in page. Use strong passwords, give each engineer their own account, and disable accounts when people leave. Failed sign-ins are limited to 8 per 15 minutes per address and username. For an extra layer, turn on **Vercel → Settings → Deployment Protection**.
+- **Attachments are limited to 4 MB each** (Vercel caps a request at 4.5 MB) and count against the database's storage quota.
+- `vercel.json` runs the function in Singapore (`sin1`), next to the database, and sets the security headers for the static pages.
+- SLA office hours are fixed to Malaysia time (UTC+8) in `src/bizhours.js`, independent of the server's clock.
+
+## Run it on your own PC
+
+Requires Node.js 20 or newer. Without `DATABASE_URL` the app uses a built-in
+Postgres engine and keeps its data in the `data/` folder, so there is nothing
+else to install.
 
 ```bash
 npm install
@@ -69,27 +91,24 @@ npm start
 ```
 
 Open http://localhost:3000. Other PCs on the office network use the
-`http://<this-pc-ip>:3000` address printed at start-up (allow the port through
-the PC's firewall if they cannot connect). On first run an `admin` account is created and its
-generated password is printed once in the terminal — sign in, change it via
-**Password**, then add your engineers under **Users**.
+`http://<this-pc-ip>:3000` address printed at start-up. On first run an `admin`
+account is created and its generated password is printed once in the terminal.
+Back up by copying the `data/` folder while the app is stopped. Locally,
+attachments can be up to 20 MB.
+
+To develop against the hosted database instead, set `DATABASE_URL` before `npm start`.
 
 ### Configuration (environment variables)
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `PORT` | `3000` | HTTP port |
-| `DB_FILE` | `data/support.db` | SQLite database file |
-| `UPLOAD_DIR` | `uploads/` next to the database | Where attachment files are stored |
-| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | `admin` / generated | First admin account (first run only) |
-| `NODE_ENV=production` | – | Marks the login cookie `Secure` (use behind HTTPS) |
-| `TRUST_PROXY` | – | Set to `1` when behind a reverse proxy |
-
-**Backup:** copy the whole `data/` folder (database plus attachments).
-
-The app is meant for the office network and is for engineers only; there is no
-client login. Do not expose it to the internet as-is — that would need an HTTPS
-reverse proxy and `NODE_ENV=production`.
+| `DATABASE_URL` | – | Postgres connection string. Set by Vercel's Neon integration. Unset = built-in local database |
+| `ADMIN_PASSWORD` | generated locally, **required on Vercel** | Password for the first admin account (first run only) |
+| `ADMIN_USERNAME` | `admin` | Username for the first admin account |
+| `MAX_UPLOAD_MB` | 4 on Vercel, 20 locally | Attachment size limit |
+| `PORT` | `3000` | HTTP port (local) |
+| `DATA_DIR` | `data/pgdata` | Folder for the built-in local database |
+| `TRUST_PROXY` | – | Set to `1` when self-hosting behind a reverse proxy |
 
 > Do not store remote-access passwords in tickets, sessions or client notes.
 > The "Remote ID / address" field is for IDs and hostnames only.
@@ -104,7 +123,13 @@ npm run dev
 npm test
 ```
 
-- `server.js` – entry point
-- `src/db.js` – schema · `src/auth.js` – passwords and login sessions · `src/holidays.js` – preloaded holiday list · `src/sla.js` – SLA clocks (office-hours maths in `public/bizhours.js`, shared with the browser) · `src/app.js` – REST API
+Tests run against an in-memory Postgres. To run them against a real server, point
+`TEST_DATABASE_URL` at an **empty, throwaway** database.
+
+- `server.js` – entry point (exports the app for Vercel; listens when run directly)
+- `src/db.js` – schema and database access · `src/auth.js` – passwords, login sessions, login limiter
+- `src/sla.js` – SLA clocks · `src/bizhours.js` – office-hours maths, shared with the browser · `src/holidays.js` – preloaded holiday list
+- `src/app.js` – REST API
 - `public/` – single-page UI (plain HTML/CSS/JS, no build step)
-- `test/` – API tests (in-memory database)
+- `vercel.json` – region and static-file headers
+- `test/` – API tests

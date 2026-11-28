@@ -30,7 +30,7 @@ function fmtSpan(sec) {
 function fmtSize(bytes) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024 / 1024).toFixed(1).replace(/\.0$/, '')} MB`;
 }
 // SLA chips. Running clocks carry data-due so the ticker below keeps them current.
 const SLA_DONE = { met: 'Met', breached: 'Breached', paused: 'Paused' };
@@ -61,7 +61,7 @@ async function api(method, url, body) {
   });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && state.me) { state.me = null; renderLogin(); }
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  if (!res.ok) throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status });
   return data;
 }
 
@@ -443,7 +443,7 @@ async function viewTicket(view, id) {
           <label class="drop" id="drop">
             <input type="file" id="files" multiple class="hidden">
             <span><b>Choose files</b>, drop them here, or paste a screenshot (Ctrl+V)</span>
-            <span class="muted small">Screenshots, logs, backups — up to 20 MB each</span>
+            <span class="muted small">Screenshots, logs, small files — up to ${fmtSize(state.meta.max_upload_bytes)} each</span>
           </label>
         </div>
         <div class="card">
@@ -514,7 +514,7 @@ async function viewTicket(view, id) {
     let done = 0;
     for (const file of files) {
       try {
-        if (file.size > 20 * 1024 * 1024) throw new Error(`${file.name} is larger than 20 MB`);
+        if (file.size > state.meta.max_upload_bytes) throw new Error(`${file.name} is larger than ${fmtSize(state.meta.max_upload_bytes)}`);
         const name = file.name || `pasted-${Date.now()}.png`;
         await api('POST', `/tickets/${id}/attachments?name=${encodeURIComponent(name)}`, file);
         done++;
@@ -767,7 +767,7 @@ async function viewUsers(view) {
     </div>
     <div class="grid2">
       <label>Role <select name="role">${options(['engineer', 'admin'])}</select></label>
-      <label>Initial password <input name="password" type="password" required minlength="8" autocomplete="new-password"></label>
+      <label>Initial password <input name="password" type="password" required minlength="10" autocomplete="new-password"></label>
     </div>`, 'Create user', async (f) => { await api('POST', '/users', f); toast('User created'); refresh(); });
   for (const btn of view.querySelectorAll('[data-edit]')) {
     const u = users.find((x) => x.id === Number(btn.dataset.edit));
@@ -777,7 +777,7 @@ async function viewUsers(view) {
         <label>Role <select name="role">${options(['engineer', 'admin'], u.role)}</select></label>
         <label>Status <select name="active"><option value="1"${u.active ? ' selected' : ''}>Active</option><option value=""${u.active ? '' : ' selected'}>Disabled</option></select></label>
       </div>
-      <label>Reset password <input name="password" type="password" minlength="8" autocomplete="new-password" placeholder="Leave blank to keep the current one"></label>`,
+      <label>Reset password <input name="password" type="password" minlength="10" autocomplete="new-password" placeholder="Leave blank to keep the current one"></label>`,
     'Save', async (f) => {
       const body = { name: f.name, role: f.role, active: Boolean(f.active) };
       if (f.password) body.password = f.password;
@@ -801,7 +801,7 @@ document.addEventListener('click', async (e) => {
   if (action === 'password') {
     openDialog('Change password', `
       <label>Current password <input name="current_password" type="password" required autocomplete="current-password"></label>
-      <label>New password <input name="new_password" type="password" required minlength="8" autocomplete="new-password"></label>`,
+      <label>New password <input name="new_password" type="password" required minlength="10" autocomplete="new-password"></label>`,
     'Change password', async (f) => { await api('POST', '/auth/password', f); toast('Password changed'); });
     return;
   }
@@ -814,6 +814,14 @@ document.addEventListener('click', async (e) => {
   try {
     state.me = await api('GET', '/auth/me');
     await loadMeta();
-  } catch { state.me = null; }
+  } catch (err) {
+    state.me = null;
+    // 503 = the server is up but not usable yet (no database, or first-run setup missing).
+    if (err.status === 503) {
+      $('#app').innerHTML = `<div class="login"><div class="card form"><h1>Almost there</h1><div class="pre">${esc(err.message)}</div>
+        <a class="btn primary" href="/">Try again</a></div></div>`;
+      return;
+    }
+  }
   route();
 })();

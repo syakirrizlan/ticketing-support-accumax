@@ -1,14 +1,13 @@
 'use strict';
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
 const { openDb } = require('../src/db');
 const { hashPassword } = require('../src/auth');
 const { createApp } = require('../src/app');
 
-let server, base, db, uploadDir;
+let server, base, db;
+// Office time is Malaysia time (UTC+8) whatever zone the tests run in.
+const myt = (y, mo, d, h = 0, mi = 0) => new Date(Date.UTC(y, mo, d, h - 8, mi));
 const jars = { admin: '', eng: '' };
 
 async function call(who, method, url, body) {
@@ -26,17 +25,17 @@ async function call(who, method, url, body) {
 }
 
 before(async () => {
-  db = openDb(':memory:');
-  uploadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rsd-test-'));
-  const add = db.prepare('INSERT INTO users (username, name, role, password_hash, created_at) VALUES (?,?,?,?,?)');
-  add.run('admin', 'Admin', 'admin', hashPassword('admin-pass-1'), new Date().toISOString());
-  add.run('eng', 'Engineer One', 'engineer', hashPassword('eng-pass-12'), new Date().toISOString());
-  server = createApp(db, { uploadDir }).listen(0);
+  // In-memory Postgres by default; set TEST_DATABASE_URL to run against a real (empty, throwaway) server.
+  db = await openDb(process.env.TEST_DATABASE_URL ? { url: process.env.TEST_DATABASE_URL } : {});
+  const add = (...v) => db.run('INSERT INTO users (username, name, role, password_hash, created_at) VALUES (?,?,?,?,?)', ...v);
+  await add('admin', 'Admin', 'admin', hashPassword('admin-pass-1'), new Date().toISOString());
+  await add('eng', 'Engineer One', 'engineer', hashPassword('eng-pass-12'), new Date().toISOString());
+  server = createApp(async () => db).listen(0);
   base = `http://127.0.0.1:${server.address().port}`;
   assert.equal((await call('admin', 'POST', '/api/auth/login', { username: 'admin', password: 'admin-pass-1' })).status, 200);
   assert.equal((await call('eng', 'POST', '/api/auth/login', { username: 'eng', password: 'eng-pass-12' })).status, 200);
 });
-after(() => { server.close(); fs.rmSync(uploadDir, { recursive: true, force: true }); });
+after(async () => { server.close(); await db.close(); });
 
 test('rejects unauthenticated and bad logins', async () => {
   assert.equal((await call(null, 'GET', '/api/tickets')).status, 401);
@@ -45,7 +44,7 @@ test('rejects unauthenticated and bad logins', async () => {
 
 test('engineers cannot manage users', async () => {
   assert.equal((await call('eng', 'GET', '/api/users')).status, 403);
-  const r = await call('admin', 'POST', '/api/users', { username: 'new.eng', name: 'New', role: 'engineer', password: 'password1' });
+  const r = await call('admin', 'POST', '/api/users', { username: 'new.eng', name: 'New', role: 'engineer', password: 'password12' });
   assert.equal(r.status, 201);
 });
 
@@ -123,9 +122,9 @@ test('non-JSON writes are refused', async () => {
   assert.equal(res.status, 415);
 });
 
-test('office-hours arithmetic (Mon–Fri 09:00–18:00)', () => {
+test('office-hours arithmetic (Mon–Fri 09:00–18:00 Malaysia time)', async () => {
   const { biz, computeSla } = require('../src/sla');
-  const at = (day, h, m = 0) => new Date(2026, 10, day, h, m).getTime(); // Nov 2026: 27 = Fri, 28 = Sat, 30 = Mon
+  const at = (day, h, m = 0) => myt(2026, 10, day, h, m).getTime(); // Nov 2026: 27 = Fri, 28 = Sat, 30 = Mon
   const H = 3600e3;
   assert.equal(biz.add(at(27, 17), 2 * H), at(30, 10));        // rolls over the weekend
   assert.equal(biz.add(at(28, 12), 15 * 60e3), at(30, 9, 15)); // opened on Saturday
@@ -136,14 +135,14 @@ test('office-hours arithmetic (Mon–Fri 09:00–18:00)', () => {
   assert.equal(biz.remainingSeconds(at(30, 10), at(27, 17)), -2 * 3600);
 
   // public holidays count as no time: Christmas 2026 is a Friday
-  const dec = (day, h, m = 0) => new Date(2026, 11, day, h, m).getTime();
+  const dec = (day, h, m = 0) => myt(2026, 11, day, h, m).getTime();
   biz.setHolidays([]);
   assert.equal(biz.add(dec(24, 17), 2 * H), dec(25, 10));
   biz.setHolidays(['2026-12-25']);
   assert.equal(biz.add(dec(24, 17), 2 * H), dec(28, 10)); // skips Friday holiday and the weekend
   assert.equal(biz.between(dec(25, 0), dec(26, 0)), 0);
   // put back the calendar the running app loaded from its database
-  biz.setHolidays(db.prepare('SELECT date FROM holidays').all().map((h) => h.date));
+  biz.setHolidays((await db.all('SELECT date FROM holidays')).map((h) => h.date));
 
   const policy = { critical: { response_minutes: 15, resolution_minutes: 240 } };
   const ticket = { priority: 'critical', created_at: new Date(at(27, 17, 50)).toISOString(), paused_seconds: 0 };
@@ -165,7 +164,7 @@ test('SLA over the API: overdue, pause while pending client, met/breached', asyn
   const mk = async () => (await call('eng', 'POST', '/api/tickets',
     { client_id: c.body.id, title: 'sla', category: 'Other', priority: 'critical' })).body;
   const daysAgo = (n) => new Date(Date.now() - n * 86400e3).toISOString();
-  const age = (id, days) => db.prepare('UPDATE tickets SET created_at = ? WHERE id = ?').run(daysAgo(days), id);
+  const age = (id, days) => db.run('UPDATE tickets SET created_at = ? WHERE id = ?', daysAgo(days), id);
   const get = async (id) => (await call('eng', 'GET', `/api/tickets/${id}`)).body.sla;
 
   // critical = respond in 15 office minutes, resolve in 4 office hours.
@@ -173,7 +172,7 @@ test('SLA over the API: overdue, pause while pending client, met/breached', asyn
   const a = await mk();
   assert.equal(a.sla.response.state, 'on_track');
   assert.equal(a.sla.resolution.target_minutes, 240);
-  age(a.id, 14);
+  await age(a.id, 14);
   assert.equal((await get(a.id)).response.state, 'overdue');
   const overdue = await call('eng', 'GET', '/api/tickets?sla=overdue');
   assert.deepEqual(overdue.body.map((t) => t.id), [a.id]);
@@ -188,13 +187,13 @@ test('SLA over the API: overdue, pause while pending client, met/breached', asyn
   assert.equal(sla.response.state, 'met');
   assert.equal(sla.resolution.state, 'paused');
   // pretend it was opened two weeks ago and has been waiting on the client the whole time
-  age(b.id, 14);
-  db.prepare('UPDATE tickets SET paused_at = ? WHERE id = ?').run(daysAgo(14), b.id);
+  await age(b.id, 14);
+  await db.run('UPDATE tickets SET paused_at = ? WHERE id = ?', daysAgo(14), b.id);
   await call('eng', 'PATCH', `/api/tickets/${b.id}`, { status: 'resolved' });
   assert.equal((await get(b.id)).resolution.state, 'met');
 
   const d = await mk();
-  age(d.id, 14);
+  await age(d.id, 14);
   await call('eng', 'PATCH', `/api/tickets/${d.id}`, { status: 'resolved' });
   assert.equal((await get(d.id)).resolution.state, 'breached');
 
@@ -221,7 +220,8 @@ test('attachments: upload, download, delete', async () => {
   assert.equal(up.status, 201);
   const meta = await up.json();
   assert.equal(meta.filename, 'error log.bin'); // path stripped
-  assert.equal(fs.readdirSync(uploadDir).length, 1);
+  const stored = () => db.get('SELECT COUNT(*)::int AS n, COALESCE(SUM(length(data)), 0)::int AS bytes FROM attachments');
+  assert.deepEqual(await stored(), { n: 1, bytes: 6 });
 
   const detail = (await call('eng', 'GET', `/api/tickets/${t.body.id}`)).body;
   assert.equal(detail.attachments.length, 1);
@@ -237,7 +237,7 @@ test('attachments: upload, download, delete', async () => {
   assert.equal(big.status, 413);
 
   assert.equal((await call('eng', 'DELETE', `/api/attachments/${meta.id}`, {})).status, 200);
-  assert.equal(fs.readdirSync(uploadDir).length, 0);
+  assert.deepEqual(await stored(), { n: 0, bytes: 0 });
   assert.equal((await call('eng', 'DELETE', `/api/attachments/${meta.id}`, {})).status, 404);
 });
 
@@ -254,12 +254,33 @@ test('holiday calendar: preloaded, admin-only edits, changes due dates', async (
   // A ticket opened Thu 21 Jan 2027 17:30 with a 1 h target is due Fri 09:30 ... unless Friday is a holiday.
   const { computeSla } = require('../src/sla');
   const policy = { high: { response_minutes: 60, resolution_minutes: 540 } };
-  const ticket = { priority: 'high', created_at: new Date(2027, 0, 21, 17, 30).toISOString(), paused_seconds: 0 };
-  const due = () => computeSla(ticket, policy, new Date(2027, 0, 21, 17, 31).getTime()).response.due_at;
-  assert.equal(due(), new Date(2027, 0, 22, 9, 30).toISOString());
+  const ticket = { priority: 'high', created_at: myt(2027, 0, 21, 17, 30).toISOString(), paused_seconds: 0 };
+  const due = () => computeSla(ticket, policy, myt(2027, 0, 21, 17, 31).getTime()).response.due_at;
+  assert.equal(due(), myt(2027, 0, 22, 9, 30).toISOString());
   assert.equal((await call('admin', 'POST', '/api/holidays', { date: '2027-01-22', name: 'Thaipusam' })).status, 201);
-  assert.equal(due(), new Date(2027, 0, 25, 9, 30).toISOString()); // Monday
+  assert.equal(due(), myt(2027, 0, 25, 9, 30).toISOString()); // Monday
   assert.equal((await call('eng', 'DELETE', '/api/holidays/2027-01-22', {})).status, 403);
   assert.equal((await call('admin', 'DELETE', '/api/holidays/2027-01-22', {})).status, 200);
-  assert.equal(due(), new Date(2027, 0, 22, 9, 30).toISOString());
+  assert.equal(due(), myt(2027, 0, 22, 9, 30).toISOString());
+});
+
+test('failed logins are limited per address and username', async () => {
+  const attempt = () => call(null, 'POST', '/api/auth/login', { username: 'eng', password: 'wrong-password' });
+  for (let i = 0; i < 8; i++) assert.equal((await attempt()).status, 401);
+  assert.equal((await attempt()).status, 429);
+  // even the right password is refused while blocked
+  assert.equal((await call(null, 'POST', '/api/auth/login', { username: 'eng', password: 'eng-pass-12' })).status, 429);
+  await db.run('DELETE FROM login_failures');
+  assert.equal((await call(null, 'POST', '/api/auth/login', { username: 'ENG', password: 'eng-pass-12' })).status, 200);
+});
+
+test('a missing database shows a setup message instead of crashing', async () => {
+  const err = Object.assign(new Error('No database is connected.'), { setup: true });
+  const s = createApp(async () => { throw err; }).listen(0);
+  const res = await fetch(`http://127.0.0.1:${s.address().port}/api/auth/me`);
+  assert.equal(res.status, 503);
+  assert.match((await res.json()).error, /^Setup needed: No database is connected/);
+  const page = await fetch(`http://127.0.0.1:${s.address().port}/`);
+  assert.equal(page.status, 200); // the UI itself still loads
+  s.close();
 });

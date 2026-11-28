@@ -1,5 +1,5 @@
 'use strict';
-const biz = require('../public/bizhours');
+const biz = require('./bizhours');
 
 // Default targets per priority, in minutes of office time (a working day is 9 h).
 // Admins can change them in the app.
@@ -22,7 +22,7 @@ function timer(dueMs, doneMs, targetMinutes, now, paused) {
 }
 
 /**
- * Two clocks per ticket, both counting office hours only (see public/bizhours.js):
+ * Two clocks per ticket, both counting office hours only (see src/bizhours.js):
  *  - response:   until an engineer first acts on the ticket
  *  - resolution: until the ticket is resolved/closed; office time the ticket
  *                spends in "pending client" is not counted.

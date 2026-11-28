@@ -1,6 +1,6 @@
 {
   "name": "ticketing-support-accumax",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Ticketing system for tracking client remote support sessions",
   "private": true,
   "main": "server.js",
@@ -10,9 +10,13 @@
     "test": "node --test"
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=20"
   },
   "dependencies": {
-    "express": "^5.3.0"
+    "express": "^5.3.0",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1"
   }
 }
