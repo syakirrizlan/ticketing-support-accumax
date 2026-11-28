@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { tx } = require('./db');
 const auth = require('./auth');
-const { computeSla, isOverdue } = require('./sla');
+const { computeSla, isOverdue, biz } = require('./sla');
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 
@@ -126,7 +126,7 @@ function createApp(db, { uploadDir } = {}) {
     const ts = now();
     let pausedAt = t.paused_at, pausedSeconds = t.paused_seconds;
     if (pausedAt && nextStatus !== 'pending_client') {
-      pausedSeconds += Math.max(0, Math.round((Date.parse(ts) - Date.parse(pausedAt)) / 1000));
+      pausedSeconds += Math.round(biz.between(Date.parse(pausedAt), Date.parse(ts)) / 1000); // office time only
       pausedAt = null;
     } else if (!pausedAt && nextStatus === 'pending_client') pausedAt = ts;
     const closedAt = CLOSED.includes(nextStatus) ? (t.closed_at || ts) : null;
@@ -191,7 +191,7 @@ function createApp(db, { uploadDir } = {}) {
 
   api.get('/meta', (req, res) => {
     const engineers = db.prepare('SELECT id, name FROM users WHERE active = 1 ORDER BY name').all();
-    res.json({ ...META, engineers });
+    res.json({ ...META, engineers, office_hours: biz.CONFIG.label });
   });
 
   // ---- users (admin) -----------------------------------------------------

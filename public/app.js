@@ -22,9 +22,9 @@ function fmtClock(sec) {
 }
 function fmtSpan(sec) {
   sec = Math.max(0, Math.floor(sec));
-  const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
-  if (d >= 2) return `${d}d ${h}h`;
-  if (d || h) return `${d * 24 + h}h ${pad(m)}m`;
+  // Office-hours time: shown in hours and minutes only, since a "day" is not 24 h here.
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
+  if (h) return `${h}h ${pad(m)}m`;
   return m ? `${m}m` : '<1m';
 }
 function fmtSize(bytes) {
@@ -112,7 +112,7 @@ setInterval(() => {
     el.textContent = fmtClock((Date.now() - new Date(el.dataset.since).getTime()) / 1000);
   }
   for (const el of document.querySelectorAll('[data-due]')) {
-    const remaining = (new Date(el.dataset.due).getTime() - Date.now()) / 1000;
+    const remaining = BizHours.remainingSeconds(Date.now(), new Date(el.dataset.due).getTime());
     const state = remaining < 0 ? 'overdue' : remaining < Number(el.dataset.target) * 60 * 0.2 ? 'due_soon' : 'on_track';
     el.className = `badge s-${state}`;
     el.textContent = el.dataset.prefix + slaRunningText(remaining);
@@ -464,7 +464,7 @@ async function viewTicket(view, id) {
           <label>Assignee <select data-field="assignee_id">${options(state.meta.engineers, t.assignee_id, { blank: 'Unassigned' })}</select></label>
         </div>
         <div class="card">
-          <h2>SLA</h2>
+          <h2>SLA <span class="muted small">· office hours ${esc(state.meta.office_hours)}</span></h2>
           <dl class="kv">
             <dt>First response</dt><dd>${slaChip(t.sla.response)}<br><span class="muted small">target ${fmtSpan(t.sla.response.target_minutes * 60)} · due ${fmtDate(t.sla.response.due_at)}</span></dd>
             <dt>Resolution</dt><dd>${slaChip(t.sla.resolution)}<br><span class="muted small">target ${fmtSpan(t.sla.resolution.target_minutes * 60)} · ${t.sla.resolution.state === 'paused' ? 'clock stopped while pending client' : `due ${fmtDate(t.sla.resolution.due_at)}`}</span></dd>
@@ -691,9 +691,9 @@ async function viewUsers(view) {
     <br>
     <form class="card form" id="sla">
       <div><h2>SLA targets</h2>
-        <div class="muted">Counted in calendar time from when the ticket is opened. The resolution clock stops while a ticket is pending client.</div></div>
+        <div class="muted">Counted in office hours only (${esc(state.meta.office_hours)}), from when the ticket is opened. A working day is ${BizHours.CONFIG.endHour - BizHours.CONFIG.startHour} hours. The resolution clock stops while a ticket is pending client.</div></div>
       <div class="table-wrap"><table>
-        <thead><tr><th>Priority</th><th>First response within (minutes)</th><th>Resolved within (hours)</th></tr></thead>
+        <thead><tr><th>Priority</th><th>First response within (office minutes)</th><th>Resolved within (office hours)</th></tr></thead>
         <tbody>${state.meta.priorities.slice().reverse().map((p) => `
           <tr><td>${badge(p)}</td>
             <td><input class="num" type="number" min="1" step="1" required name="${p}.response" aria-label="${p} response minutes" value="${sla[p].response_minutes}"></td>

@@ -123,19 +123,47 @@ test('non-JSON writes are refused', async () => {
   assert.equal(res.status, 415);
 });
 
-test('SLA clocks: response, overdue, pause while pending client, met/breached', async () => {
+test('office-hours arithmetic (Mon–Fri 09:00–18:00)', () => {
+  const { biz, computeSla } = require('../src/sla');
+  const at = (day, h, m = 0) => new Date(2026, 10, day, h, m).getTime(); // Nov 2026: 27 = Fri, 28 = Sat, 30 = Mon
+  const H = 3600e3;
+  assert.equal(biz.add(at(27, 17), 2 * H), at(30, 10));        // rolls over the weekend
+  assert.equal(biz.add(at(28, 12), 15 * 60e3), at(30, 9, 15)); // opened on Saturday
+  assert.equal(biz.add(at(25, 20), H), at(26, 10));            // opened after hours
+  assert.equal(biz.add(at(30, 9), 9 * H), at(30, 18));         // a full day ends at closing time
+  assert.equal(biz.between(at(27, 17), at(30, 10)), 2 * H);
+  assert.equal(biz.between(at(28, 0), at(29, 23)), 0);         // weekend counts nothing
+  assert.equal(biz.remainingSeconds(at(30, 10), at(27, 17)), -2 * 3600);
+
+  const policy = { critical: { response_minutes: 15, resolution_minutes: 240 } };
+  const ticket = { priority: 'critical', created_at: new Date(at(27, 17, 50)).toISOString(), paused_seconds: 0 };
+  // 10 min on Friday + 5 min on Monday
+  let sla = computeSla(ticket, policy, at(28, 14));
+  assert.equal(sla.response.due_at, new Date(at(30, 9, 5)).toISOString());
+  assert.equal(sla.response.state, 'on_track');          // the weekend used none of it
+  assert.equal(sla.response.remaining_seconds, 5 * 60);
+  assert.equal(computeSla(ticket, policy, at(30, 9, 3)).response.state, 'due_soon');
+  assert.equal(computeSla(ticket, policy, at(30, 9, 6)).response.state, 'overdue');
+  // paused since Friday 17:55: by Monday 11:00 that is 5 min + 2 h of office time not counted
+  sla = computeSla({ ...ticket, paused_at: new Date(at(27, 17, 55)).toISOString() }, policy, at(30, 11));
+  assert.equal(sla.resolution.state, 'paused');
+  assert.equal(sla.resolution.remaining_seconds, 235 * 60);
+});
+
+test('SLA over the API: overdue, pause while pending client, met/breached', async () => {
   const c = await call('eng', 'POST', '/api/clients', { name: 'SLA Co' });
   const mk = async () => (await call('eng', 'POST', '/api/tickets',
     { client_id: c.body.id, title: 'sla', category: 'Other', priority: 'critical' })).body;
-  const age = (id, minutes) => db.prepare('UPDATE tickets SET created_at = ? WHERE id = ?')
-    .run(new Date(Date.now() - minutes * 60e3).toISOString(), id);
+  const daysAgo = (n) => new Date(Date.now() - n * 86400e3).toISOString();
+  const age = (id, days) => db.prepare('UPDATE tickets SET created_at = ? WHERE id = ?').run(daysAgo(days), id);
   const get = async (id) => (await call('eng', 'GET', `/api/tickets/${id}`)).body.sla;
 
-  // critical = respond in 15 min, resolve in 4 h
+  // critical = respond in 15 office minutes, resolve in 4 office hours.
+  // Two weeks always contain 10 working days, whatever day the test runs on.
   const a = await mk();
   assert.equal(a.sla.response.state, 'on_track');
   assert.equal(a.sla.resolution.target_minutes, 240);
-  age(a.id, 20);
+  age(a.id, 14);
   assert.equal((await get(a.id)).response.state, 'overdue');
   const overdue = await call('eng', 'GET', '/api/tickets?sla=overdue');
   assert.deepEqual(overdue.body.map((t) => t.id), [a.id]);
@@ -149,22 +177,21 @@ test('SLA clocks: response, overdue, pause while pending client, met/breached', 
   let sla = await get(b.id);
   assert.equal(sla.response.state, 'met');
   assert.equal(sla.resolution.state, 'paused');
-  // pretend it was opened 5 h ago and has been waiting on the client for 3 h of that
-  age(b.id, 300);
-  db.prepare('UPDATE tickets SET paused_at = ? WHERE id = ?').run(new Date(Date.now() - 180 * 60e3).toISOString(), b.id);
+  // pretend it was opened two weeks ago and has been waiting on the client the whole time
+  age(b.id, 14);
+  db.prepare('UPDATE tickets SET paused_at = ? WHERE id = ?').run(daysAgo(14), b.id);
   await call('eng', 'PATCH', `/api/tickets/${b.id}`, { status: 'resolved' });
-  sla = await get(b.id);
-  assert.equal(sla.resolution.state, 'met'); // 5 h elapsed - 3 h paused = 2 h < 4 h
+  assert.equal((await get(b.id)).resolution.state, 'met');
 
   const d = await mk();
-  age(d.id, 300);
+  age(d.id, 14);
   await call('eng', 'PATCH', `/api/tickets/${d.id}`, { status: 'resolved' });
   assert.equal((await get(d.id)).resolution.state, 'breached');
 
   // only admins change targets
   const policy = (await call('eng', 'GET', '/api/sla')).body;
   assert.equal((await call('eng', 'PUT', '/api/sla', policy)).status, 403);
-  policy.critical.resolution_minutes = 600;
+  policy.critical.resolution_minutes = 60 * 200; // 200 office hours > 10 working days
   assert.equal((await call('admin', 'PUT', '/api/sla', policy)).status, 200);
   assert.equal((await get(d.id)).resolution.state, 'met');
   policy.critical.resolution_minutes = 5;

@@ -25,19 +25,24 @@ can end it.
 
 ## SLA timers
 
+Clocks count **office hours only: Mon–Fri, 09:00–18:00**. Nights and weekends
+do not count, so a ticket opened Friday 17:50 with a 15-minute target is due
+Monday 09:05. A working day is 9 hours.
+
 | Priority | First response within | Resolved within |
 | --- | --- | --- |
 | Critical | 15 min | 4 h |
-| High | 1 h | 8 h |
-| Medium | 4 h | 24 h |
-| Low | 8 h | 72 h |
+| High | 1 h | 9 h (1 working day) |
+| Medium | 4 h | 18 h (2 working days) |
+| Low | 9 h (1 working day) | 45 h (5 working days) |
 
 These are starting values; an admin can change them under **Admin → SLA targets**.
 
-- Both clocks start when the ticket is opened and run in calendar time (nights and weekends count).
+- Both clocks start when the ticket is opened.
 - The response clock stops at the first engineer action: a note, a remote session, or a status change.
-- The resolution clock stops when the ticket is resolved or closed, and does not count time spent in *Pending client*.
+- The resolution clock stops when the ticket is resolved or closed, and does not count office time spent in *Pending client*.
 - Chips turn amber when less than 20% of the target is left and red when overdue. The ticket list can be filtered to *SLA overdue*.
+- Office hours are set in `public/bizhours.js` (`CONFIG`) and use the time zone of the PC running the app, so set that PC's clock and time zone correctly. Public holidays are not skipped.
 
 ## Run it
 
@@ -85,6 +90,6 @@ npm test
 ```
 
 - `server.js` – entry point
-- `src/db.js` – schema · `src/auth.js` – passwords and login sessions · `src/sla.js` – SLA clocks · `src/app.js` – REST API
+- `src/db.js` – schema · `src/auth.js` – passwords and login sessions · `src/sla.js` – SLA clocks (office-hours maths in `public/bizhours.js`, shared with the browser) · `src/app.js` – REST API
 - `public/` – single-page UI (plain HTML/CSS/JS, no build step)
 - `test/` – API tests (in-memory database)
