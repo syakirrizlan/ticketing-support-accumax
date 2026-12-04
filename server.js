@@ -6,13 +6,17 @@ const { openDb } = require('./src/db');
 const { ensureAdmin } = require('./src/auth');
 const { createApp } = require('./src/api');
 
-// Vercel's Neon integration provides DATABASE_URL (POSTGRES_URL on older setups).
-const DATABASE_URL = process.env.DATABASE_URL || process.env.POSTGRES_URL || '';
+const { findDatabaseUrl } = require('./src/config');
+
+// Vercel's database integrations provide the connection string, usually as DATABASE_URL.
+const DATABASE_URL = findDatabaseUrl(process.env);
 const ON_VERCEL = Boolean(process.env.VERCEL);
 
 async function start() {
   if (!DATABASE_URL && ON_VERCEL) {
-    const e = new Error('No database is connected. In Vercel, open this project → Storage → add a Neon Postgres database, then redeploy.');
+    const e = new Error('No database is connected. In Vercel, open this project → Storage → add a Neon Postgres database '
+      + 'and connect it to this project for the Production environment, then redeploy. '
+      + '(The app looks for a DATABASE_URL or POSTGRES_URL environment variable.)');
     e.setup = true;
     throw e;
   }

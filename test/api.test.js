@@ -289,3 +289,15 @@ test('a missing database shows a setup message instead of crashing', async () =>
   assert.equal(win.BizHours.between(myt(2026, 10, 27, 17).getTime(), myt(2026, 10, 30, 10).getTime()), 2 * 3600e3);
   s.close();
 });
+
+test('finds the database connection string under the names integrations use', () => {
+  const { findDatabaseUrl } = require('../src/config');
+  const u = (n) => `postgres://user:pw@host-${n}/db`;
+  assert.equal(findDatabaseUrl({}), '');
+  assert.equal(findDatabaseUrl({ DATABASE_URL: u(1), POSTGRES_URL: u(2) }), u(1));
+  assert.equal(findDatabaseUrl({ POSTGRES_URL: u(2) }), u(2));
+  assert.equal(findDatabaseUrl({ STORAGE_DATABASE_URL: u(3), STORAGE_DATABASE_URL_UNPOOLED: u(4) }), u(3)); // custom prefix
+  assert.equal(findDatabaseUrl({ DATABASE_URL_UNPOOLED: u(4) }), u(4));
+  assert.equal(findDatabaseUrl({ POSTGRES_URL_NON_POOLING: u(5), POSTGRES_PRISMA_URL: u(6) }), u(5));
+  assert.equal(findDatabaseUrl({ DATABASE_URL: 'prisma+postgres://accelerate/x', POSTGRES_URL: u(7) }), u(7)); // not a plain Postgres URL
+});
