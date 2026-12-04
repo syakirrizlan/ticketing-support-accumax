@@ -136,6 +136,9 @@ INSERT INTO holidays (date, name)
   WHERE NOT EXISTS (SELECT 1 FROM app_meta WHERE key = 'holidays_seeded')
   ON CONFLICT DO NOTHING;
 INSERT INTO app_meta (key, value) VALUES ('holidays_seeded', '1') ON CONFLICT DO NOTHING;
+-- When this installation first started: the license trial counts from here.
+INSERT INTO app_meta (key, value)
+  VALUES ('installed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')) ON CONFLICT DO NOTHING;
 COMMIT;`;
 }
 

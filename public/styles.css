@@ -61,6 +61,10 @@ main { padding: 26px 30px 60px; min-width: 0; max-width: 1280px; width: 100%; }
 .cols { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 18px; align-items: start; }
 .stack { display: grid; gap: 18px; }
 
+.content { min-width: 0; }
+.banner { margin: 16px 30px -10px; max-width: 1220px; padding: 10px 14px; border-radius: 10px; font-size: 13px; font-weight: 600; background: var(--amber-bg); color: var(--amber); border: 1px solid transparent; }
+.banner.stop { background: var(--red-bg); color: var(--red); }
+
 /* surfaces */
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 18px; box-shadow: var(--shadow); }
 .card.flush { padding: 0; overflow: hidden; }

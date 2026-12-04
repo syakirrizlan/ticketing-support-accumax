@@ -302,3 +302,88 @@ test('finds the database connection string under the names integrations use', ()
   assert.equal(findDatabaseUrl({ DATABASE_URL: 'prisma+postgres://accelerate/x', POSTGRES_URL: u(7) }), u(7)); // not a plain Postgres URL
   assert.equal(findDatabaseUrl({ STORAGE_URL_UNPOOLED: u(8), STORAGE_URL: u(9), OTHER: 'https://x' }), u(9)); // prefix + _URL
 });
+
+// ---- licensing -------------------------------------------------------------
+const crypto = require('node:crypto');
+const license = require('../src/license');
+// Tests sign with their own throwaway key pair; the real private key never enters the repo.
+const testKeys = crypto.generateKeyPairSync('ed25519');
+const testPrivate = testKeys.privateKey.export({ type: 'pkcs8', format: 'pem' });
+const issue = (fields) => license.sign({ id: 't', licensee: 'Test Co', issued: '2026-01-01', expires: null, max_users: null, ...fields }, testPrivate);
+
+test('license keys: signature, expiry and trial', () => {
+  const realKeyRejectsTestKeys = license.parse(issue({})).ok;
+  assert.equal(realKeyRejectsTestKeys, false, 'a key signed by someone else must be refused');
+
+  license._usePublicKey(testKeys.publicKey.export({ type: 'spki', format: 'pem' }));
+  const key = issue({ expires: '2027-06-30', max_users: 5 });
+  assert.deepEqual(license.parse(key).payload, { id: 't', licensee: 'Test Co', issued: '2026-01-01', expires: '2027-06-30', max_users: 5 });
+  assert.equal(license.parse(`  ${key.slice(0, 40)}\n${key.slice(40)} `).ok, true, 'line breaks from copy and paste are fine');
+
+  // Changing the end date without the private key breaks the signature.
+  const [prefix, body, sig] = key.split('.');
+  const forged = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(body, 'base64url')), expires: '2099-01-01' })).toString('base64url');
+  assert.equal(license.parse(`${prefix}.${forged}.${sig}`).ok, false);
+  assert.equal(license.parse('hello').ok, false);
+
+  const on = (y, mo, d, h) => myt(y, mo, d, h).getTime();
+  assert.equal(license.evaluate(key, null, on(2027, 5, 30, 23)).state, 'valid', 'works through its last day');
+  assert.equal(license.evaluate(key, null, on(2027, 6, 1, 1)).state, 'expired');
+  assert.equal(license.evaluate(key, null, on(2027, 6, 1, 1)).writable, false);
+  assert.match(license.evaluate(key, null, on(2027, 5, 20, 9)).message, /ends in 11 days/);
+  assert.equal(license.evaluate(key, null, on(2027, 0, 5, 9)).message, null);
+  assert.equal(license.evaluate(issue({}), null).days_left, null, 'no end date');
+
+  const installed = myt(2026, 0, 1, 9).toISOString();
+  assert.equal(license.evaluate(null, installed, on(2026, 0, 20, 9)).state, 'trial');
+  assert.equal(license.evaluate(null, installed, on(2026, 0, 20, 9)).days_left, 11);
+  const ended = license.evaluate(null, installed, on(2026, 1, 5, 9));
+  assert.deepEqual([ended.state, ended.writable], ['unlicensed', false]);
+});
+
+test('license over the API: trial, user limit, read-only without a license', async () => {
+  // Each app instance caches the license briefly; a fresh one sees database changes at once.
+  const fresh = () => { const s = createApp(async () => db).listen(0); return { s, url: `http://127.0.0.1:${s.address().port}` }; };
+  const callOn = async (url, ...args) => { const keep = base; base = url; try { return await call(...args); } finally { base = keep; } };
+
+  const meta = await call('eng', 'GET', '/api/meta');
+  assert.equal(meta.body.license.state, 'trial');
+  assert.equal(meta.body.license.days_left, license.TRIAL_DAYS);
+
+  assert.equal((await call('eng', 'PUT', '/api/license', { key: issue({}) })).status, 403, 'admins only');
+  assert.equal((await call('admin', 'PUT', '/api/license', { key: 'ASD1.nope.nope' })).status, 400);
+  assert.equal((await call('admin', 'PUT', '/api/license', { key: issue({ expires: '2020-01-01' }) })).status, 400, 'already ended');
+
+  // A license for exactly the people already active: no room for one more.
+  const activeNow = (await call('admin', 'GET', '/api/license')).body.active_users;
+  const applied = await call('admin', 'PUT', '/api/license', { key: issue({ max_users: activeNow }) });
+  assert.equal(applied.status, 200);
+  assert.deepEqual([applied.body.state, applied.body.licensee, applied.body.max_users], ['valid', 'Test Co', activeNow]);
+  const extra = await call('admin', 'POST', '/api/users', { username: 'one.too.many', name: 'Extra', role: 'engineer', password: 'password12' });
+  assert.equal(extra.status, 403);
+  assert.match(extra.body.error, /license allows/);
+  const users = (await call('admin', 'GET', '/api/users')).body;
+  assert.equal(users.some((u) => u.username === 'one.too.many'), false, 'the refused user was not created');
+
+  // Disabling someone frees a place; enabling them again when it is taken is refused.
+  const someone = users.find((u) => u.username === 'new.eng');
+  assert.equal((await call('admin', 'PATCH', `/api/users/${someone.id}`, { active: false })).status, 200);
+  assert.equal((await call('admin', 'POST', '/api/users', { username: 'replacement', name: 'Repl', role: 'engineer', password: 'password12' })).status, 201);
+  assert.equal((await call('admin', 'PATCH', `/api/users/${someone.id}`, { active: true })).status, 403);
+
+  // Trial over and no key: reading and signing in still work, changes do not.
+  await db.run("DELETE FROM app_meta WHERE key = 'license_key'");
+  await db.run("UPDATE app_meta SET value = ? WHERE key = 'installed_at'", new Date(Date.now() - 40 * 86400000).toISOString());
+  const locked = fresh();
+  try {
+    assert.equal((await callOn(locked.url, 'eng', 'GET', '/api/meta')).body.license.state, 'unlicensed');
+    assert.equal((await callOn(locked.url, 'eng', 'GET', '/api/tickets')).status, 200);
+    const refused = await callOn(locked.url, 'eng', 'POST', '/api/clients', { name: 'Blocked Client' });
+    assert.equal(refused.status, 403);
+    assert.match(refused.body.error, /read-only/);
+    assert.equal((await callOn(locked.url, null, 'POST', '/api/auth/login', { username: 'eng', password: 'eng-pass-12' })).status, 200);
+    // Entering a key brings it straight back.
+    assert.equal((await callOn(locked.url, 'admin', 'PUT', '/api/license', { key: issue({}) })).status, 200);
+    assert.equal((await callOn(locked.url, 'eng', 'POST', '/api/clients', { name: 'Allowed Again' })).status, 201);
+  } finally { locked.s.close(); }
+});

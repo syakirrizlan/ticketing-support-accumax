@@ -5,6 +5,7 @@ const auth = require('./auth');
 const { computeSla, isOverdue, biz } = require('./sla');
 
 // Cloud functions cap a request at 4.5 MB, so hosted uploads stop at 4 MB.
+const license = require('./license');
 const MAX_UPLOAD_BYTES = (Number(process.env.MAX_UPLOAD_MB) || (process.env.VERCEL ? 4 : 20)) * 1024 * 1024;
 const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
@@ -207,6 +208,48 @@ function createApp(ready) {
 
   api.get('/auth/me', (req, res) => res.json(req.user));
 
+  // ---- license -----------------------------------------------------------
+  // The key is kept in the database (entered under Admin); LICENSE_KEY in the
+  // environment is used when none has been entered.
+  let licenseCache = null;
+  async function licenseStatus(q = db) {
+    if (licenseCache && Date.now() - licenseCache.at < 30000 && q === db) return licenseCache.status;
+    const rows = await q.all("SELECT key, value FROM app_meta WHERE key IN ('license_key', 'installed_at')");
+    const meta = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+    const status = license.evaluate(meta.license_key || process.env.LICENSE_KEY || null, meta.installed_at || null);
+    status.active_users = (await q.get('SELECT COUNT(*)::int AS n FROM users WHERE active = 1')).n;
+    if (q === db) licenseCache = { at: Date.now(), status };
+    return status;
+  }
+  async function checkUserLimit(q) {
+    const s = await licenseStatus(q);
+    if (s.max_users && s.active_users > s.max_users) {
+      throw new HttpError(403, `The license allows ${s.max_users} active user${s.max_users === 1 ? '' : 's'}. Deactivate a user or ask for a larger license.`);
+    }
+  }
+
+  // Without a working license the system is read-only: people can still sign in,
+  // look things up and export, and an admin can enter a new key.
+  api.use(async (req, res, next) => {
+    if (['GET', 'HEAD'].includes(req.method) || req.path.startsWith('/auth/') || req.path === '/license') return next();
+    const s = await licenseStatus();
+    next(s.writable ? undefined : new HttpError(403, s.message));
+  });
+
+  api.get('/license', async (req, res) => res.json(await licenseStatus()));
+
+  api.put('/license', adminOnly, async (req, res) => {
+    const key = str(req.body, 'key', { required: true, max: 4000 }).replace(/\s+/g, '');
+    const checked = license.parse(key);
+    if (!checked.ok) throw bad(checked.reason);
+    const status = license.evaluate(key, null);
+    if (!status.writable) throw bad(status.message);
+    await db.run(`INSERT INTO app_meta (key, value) VALUES ('license_key', ?)
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, key);
+    licenseCache = null;
+    res.json(await licenseStatus());
+  });
+
   api.post('/auth/password', async (req, res) => {
     const current = str(req.body, 'current_password', { required: true, max: 200 });
     const next = str(req.body, 'new_password', { required: true, max: 200 });
@@ -220,7 +263,7 @@ function createApp(ready) {
   api.get('/meta', async (req, res) => {
     const engineers = await db.all('SELECT id, name FROM users WHERE active = 1 ORDER BY name');
     const holidays = (await db.all('SELECT date FROM holidays ORDER BY date')).map((h) => h.date);
-    res.json({ ...META, engineers, office_hours: biz.CONFIG.label, holidays, max_upload_bytes: MAX_UPLOAD_BYTES });
+    res.json({ ...META, engineers, office_hours: biz.CONFIG.label, holidays, max_upload_bytes: MAX_UPLOAD_BYTES, license: await licenseStatus() });
   });
 
   // ---- users (admin) -----------------------------------------------------
@@ -236,8 +279,13 @@ function createApp(ready) {
     if (!/^[a-z0-9._-]{3,}$/i.test(username)) throw bad('username: 3+ letters, digits, dot, dash or underscore');
     if (password.length < 10) throw bad('Password must be at least 10 characters');
     if (await db.get('SELECT 1 AS x FROM users WHERE lower(username) = lower(?)', username)) throw new HttpError(409, 'Username already exists');
-    const r = await db.run('INSERT INTO users (username, name, role, password_hash, created_at) VALUES (?,?,?,?,?) RETURNING id',
-      username, name, role, auth.hashPassword(password), now());
+    const r = await db.tx(async (q) => {
+      const row = await q.run('INSERT INTO users (username, name, role, password_hash, created_at) VALUES (?,?,?,?,?) RETURNING id',
+        username, name, role, auth.hashPassword(password), now());
+      await checkUserLimit(q); // over the license's user limit: the insert is rolled back
+      return row;
+    });
+    licenseCache = null;
     res.status(201).json({ id: r.rows[0].id, username, name, role, active: 1 });
   });
 
@@ -261,7 +309,9 @@ function createApp(ready) {
       if (passwordHash) await q.run('UPDATE users SET password_hash = ? WHERE id = ?', passwordHash, id);
       // A reset password or deactivation signs the user out everywhere.
       if (passwordHash || !active) await q.run('DELETE FROM auth_sessions WHERE user_id = ?', id);
+      if (active && !user.active) await checkUserLimit(q);
     });
+    licenseCache = null;
     res.json({ id, username: user.username, name, role, active });
   });
 

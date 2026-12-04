@@ -123,6 +123,7 @@ const timer = (iso) => `<span class="mono" data-since="${esc(iso)}">${fmtClock((
 async function loadMeta() {
   state.meta = await api('GET', '/meta');
   BizHours.setHolidays(state.meta.holidays);
+  renderLicenseBanner();
 }
 
 // ---- shell + routing -------------------------------------------------------
@@ -144,8 +145,22 @@ function renderShell() {
           </div>
         </div>
       </nav>
-      <main id="view"></main>
+      <div class="content">
+        <div id="license-banner" class="banner hidden" role="status"></div>
+        <main id="view"></main>
+      </div>
     </div>`;
+  renderLicenseBanner();
+}
+
+// Shown on every page while on trial, close to the end date, or read-only.
+function renderLicenseBanner() {
+  const el = $('#license-banner');
+  const lic = state.meta && state.meta.license;
+  if (!el || !lic) return;
+  el.textContent = lic.message || '';
+  el.classList.toggle('hidden', !lic.message);
+  el.classList.toggle('stop', !lic.writable);
 }
 
 const routes = [
@@ -686,7 +701,7 @@ async function viewUsers(view) {
   const holidayDay = (date) => new Date(`${date}T00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
   view.innerHTML = `
     <div class="head">
-      <div class="grow"><h1>Admin</h1><div class="sub">Engineers who can sign in, SLA targets, and public holidays</div></div>
+      <div class="grow"><h1>Admin</h1><div class="sub">Engineers who can sign in, SLA targets, license, and public holidays</div></div>
       <button class="primary" data-action="new">+ New user</button>
     </div>
     <div class="card flush"><div class="table-wrap"><table>
@@ -714,6 +729,31 @@ async function viewUsers(view) {
       <div class="error" role="alert"></div>
       <div class="actions"><button class="primary" type="submit">Save SLA targets</button></div>
     </form>`;
+  const lic = state.meta.license;
+  const licState = { valid: ['b-resolved', 'Licensed'], trial: ['b-pending_client', 'Trial'], expired: ['b-critical', 'Expired'],
+    invalid: ['b-critical', 'Invalid key'], unlicensed: ['b-critical', 'No license'] }[lic.state];
+  view.insertAdjacentHTML('beforeend', `
+    <br>
+    <form class="card form" id="license">
+      <div><h2>License <span class="badge ${licState[0]}">${licState[1]}</span></h2>
+        <div class="muted">${lic.licensee ? `Licensed to <b>${esc(lic.licensee)}</b>.` : 'No license key has been entered.'}
+          ${lic.licensee ? `Valid until <b>${lic.expires ? esc(lic.expires) : 'no end date'}</b>.` : ''}
+          Active users: <b>${lic.active_users}</b>${lic.max_users ? ` of ${lic.max_users} allowed` : ' (no limit)'}.
+          ${lic.message ? `<br>${esc(lic.message)}` : ''}</div></div>
+      <label>${lic.licensee ? 'Replace license key' : 'License key'}
+        <textarea name="key" rows="3" required spellcheck="false" class="mono" placeholder="ASD1...."></textarea></label>
+      <div class="error" role="alert"></div>
+      <div class="actions"><button class="primary" type="submit">Apply license key</button></div>
+    </form>`);
+  $('#license').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await api('PUT', '/license', { key: new FormData(e.target).get('key') });
+      await loadMeta();
+      toast('License applied');
+      refresh();
+    } catch (err) { $('.error', e.target).textContent = err.message; }
+  };
   view.insertAdjacentHTML('beforeend', `
     <br>
     <div class="card form">
