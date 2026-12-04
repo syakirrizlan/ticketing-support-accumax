@@ -4,3 +4,6 @@ data/
 *.db-wal
 *.db-shm
 .env
+
+# License signing keys must never be committed
+*.pem

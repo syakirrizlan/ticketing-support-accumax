@@ -138,3 +138,13 @@ Tests run against an in-memory Postgres. To run them against a real server, poin
 
 Engineers can use the support desk as an installed Windows program instead of a browser tab.
 It opens the same hosted site, so the data is shared. See [desktop/README.md](desktop/README.md).
+
+## Run it in-house (Proxmox container)
+
+The app and its database can run on your own server instead of Vercel, reachable only on
+the office network. One script sets everything up. See [deploy/README.md](deploy/README.md).
+
+## License keys
+
+The system runs a 30-day trial, then needs a license key (company, end date, user limit)
+entered under Admin. See [LICENSING.md](LICENSING.md).
