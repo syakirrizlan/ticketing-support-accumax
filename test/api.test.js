@@ -300,4 +300,5 @@ test('finds the database connection string under the names integrations use', ()
   assert.equal(findDatabaseUrl({ DATABASE_URL_UNPOOLED: u(4) }), u(4));
   assert.equal(findDatabaseUrl({ POSTGRES_URL_NON_POOLING: u(5), POSTGRES_PRISMA_URL: u(6) }), u(5));
   assert.equal(findDatabaseUrl({ DATABASE_URL: 'prisma+postgres://accelerate/x', POSTGRES_URL: u(7) }), u(7)); // not a plain Postgres URL
+  assert.equal(findDatabaseUrl({ STORAGE_URL_UNPOOLED: u(8), STORAGE_URL: u(9), OTHER: 'https://x' }), u(9)); // prefix + _URL
 });

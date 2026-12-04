@@ -65,7 +65,7 @@ The app runs on Vercel as an Express function with a hosted Postgres database.
 Vercel has no permanent disk, so everything (tickets, sessions, attachments) is
 stored in Postgres.
 
-1. **Database** – in the Vercel project open **Storage → Create Database → Neon (Postgres)**, choose the **Singapore** region, and connect it to the project. This adds the `DATABASE_URL` environment variable (the app also accepts `POSTGRES_URL`, or either name with a custom prefix). Make sure it is enabled for the **Production** environment.
+1. **Database** – in the Vercel project open **Storage → Create Database → Neon (Postgres)**, choose the **Singapore** region, and connect it to the project. This adds the `DATABASE_URL` environment variable (leave **Custom Prefix** empty; if you do set one, the app still finds the connection string). Make sure it is enabled for the **Production** environment.
 2. **Admin password** – in **Settings → Environment Variables** add `ADMIN_PASSWORD` (10+ characters). It is used once, to create the `admin` account on the first request.
 3. **Redeploy** – so the new variables take effect. Tables are created automatically on first use.
 4. Open the site, sign in as `admin`, change the password under **Password**, then add engineers under **Admin**.
