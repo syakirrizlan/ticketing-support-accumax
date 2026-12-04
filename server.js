@@ -12,11 +12,19 @@ const { findDatabaseUrl } = require('./src/config');
 const DATABASE_URL = findDatabaseUrl(process.env);
 const ON_VERCEL = Boolean(process.env.VERCEL);
 
+// Names only, never values: enough to tell a missing setting from a stale deployment.
+function diagnosis() {
+  const names = Object.keys(process.env).filter((k) => /POSTGRES|DATABASE|NEON|^PG/i.test(k)).sort();
+  const build = (process.env.VERCEL_GIT_COMMIT_SHA || '').slice(0, 7) || 'unknown';
+  const id = (process.env.VERCEL_DEPLOYMENT_ID || '').slice(-6) || 'unknown';
+  return `[Database settings seen: ${names.length ? names.join(', ') : 'none'}. Environment: ${process.env.VERCEL_ENV || 'unknown'}. Build ${build}, deployment ${id}.]`;
+}
+
 async function start() {
   if (!DATABASE_URL && ON_VERCEL) {
     const e = new Error('No database is connected. In Vercel, open this project → Storage → add a Neon Postgres database '
       + 'and connect it to this project for the Production environment, then redeploy. '
-      + '(The app looks for a DATABASE_URL or POSTGRES_URL environment variable.)');
+      + '(The app looks for a DATABASE_URL or POSTGRES_URL environment variable.) ' + diagnosis());
     e.setup = true;
     throw e;
   }
