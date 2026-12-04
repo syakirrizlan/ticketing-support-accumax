@@ -3,19 +3,39 @@
 The whole system — web app and database — runs in one small container on your own
 server. Engineers open it in a browser on the office network. Nothing is hosted outside.
 
-## 1. Create the container in Proxmox
+## 1. Create the container and install (one command)
 
-| Setting | Value |
-|---|---|
-| Template | Debian 12 or Ubuntu 24.04 |
-| Type | Unprivileged container |
-| CPU / memory / disk | 1 core, 1 GB RAM, 8 GB disk |
-| Network | A fixed IP address on the office network, so the address never changes |
-| Options | Start at boot: Yes |
+In Proxmox, click your node, open **Shell**, and run:
 
-## 2. Install
+```bash
+curl -fsSL https://raw.githubusercontent.com/syakirrizlan/ticketing-support-accumax/claude/intelligent-hamilton-cj62fa/deploy/proxmox-create.sh -o proxmox-create.sh
+```
 
-Open the container's console in Proxmox, sign in as `root`, and run:
+```bash
+bash proxmox-create.sh
+```
+
+It creates a Debian 12 container (unprivileged, 4 cores, 2 GB RAM, 50 GB disk, starts at
+boot), installs the app in it, and prints the address to open and the first admin password.
+**Write the password down — it is shown once.**
+
+To change a default, put the setting in front of the command:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `IP` and `GATEWAY` | `dhcp` | A fixed address, e.g. `IP=192.168.1.50/24 GATEWAY=192.168.1.1` (recommended) |
+| `STORAGE` | `local-lvm` | Where the container's disk goes, e.g. `local-zfs` |
+| `CORES`, `MEMORY_MB`, `DISK_GB` | `4`, `2048`, `50` | Size of the container |
+| `BRIDGE` | `vmbr0` | Network bridge |
+| `CTID` | next free number | Container number |
+
+```bash
+IP=192.168.1.50/24 GATEWAY=192.168.1.1 bash proxmox-create.sh
+```
+
+## 2. Or: install into a container you made yourself
+
+Any Debian 12 or Ubuntu 24.04 container or VM works. Inside it, as `root`:
 
 ```bash
 apt-get update && apt-get install -y curl
@@ -24,9 +44,6 @@ apt-get update && apt-get install -y curl
 ```bash
 curl -fsSL https://raw.githubusercontent.com/syakirrizlan/ticketing-support-accumax/claude/intelligent-hamilton-cj62fa/deploy/install.sh | bash
 ```
-
-After a few minutes it prints the address to open and the first admin password.
-**Write the password down — it is shown once.**
 
 ## 3. First sign-in
 
