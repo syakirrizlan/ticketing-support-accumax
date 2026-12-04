@@ -1,0 +1,44 @@
+{
+  "name": "remote-support-desk",
+  "productName": "Remote Support Desk",
+  "version": "1.0.0",
+  "description": "Desktop app for the Remote Support Desk ticketing system",
+  "author": "Remote Support Desk",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "node build/make-installer.js"
+  },
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "resedit": "^1.7.2"
+  },
+  "build": {
+    "appId": "app.remotesupportdesk.desktop",
+    "productName": "Remote Support Desk",
+    "files": [
+      "main.js",
+      "offline.html",
+      "config.json"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false
+    },
+    "afterPack": "build/after-pack.js"
+  }
+}

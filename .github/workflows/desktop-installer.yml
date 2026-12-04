@@ -1,0 +1,33 @@
+name: Desktop installer
+
+# Builds the Windows installer for the desktop app. Run it from the Actions tab,
+# or it runs by itself when anything under desktop/ changes.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/desktop-installer.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nsis
+      - run: npm ci
+      - run: npm run dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Remote-Support-Desk-Setup
+          path: desktop/dist/Remote-Support-Desk-Setup-*.exe
+          if-no-files-found: error

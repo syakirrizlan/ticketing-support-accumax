@@ -133,3 +133,8 @@ Tests run against an in-memory Postgres. To run them against a real server, poin
 - `public/` – single-page UI (plain HTML/CSS/JS, no build step)
 - `vercel.json` – region and static-file headers
 - `test/` – API tests
+
+## Desktop app (Windows installer)
+
+Engineers can use the support desk as an installed Windows program instead of a browser tab.
+It opens the same hosted site, so the data is shared. See [desktop/README.md](desktop/README.md).
