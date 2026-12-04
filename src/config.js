@@ -14,7 +14,8 @@ function findDatabaseUrl(env) {
   for (const name of ['DATABASE_URL', 'POSTGRES_URL']) if (isPostgresUrl(env[name])) return env[name];
   const names = Object.keys(env).filter((k) => isPostgresUrl(env[k])).sort();
   const direct = (k) => /UNPOOLED|NON_POOLING|DIRECT/.test(k);
-  const pick = names.find((k) => /_URL$/.test(k) && !direct(k)) || names.find((k) => !direct(k)) || names[0];
+  const plain = names.filter((k) => !/PRISMA/.test(k)); // Prisma-specific URLs carry extra options; use them last
+  const pick = plain.find((k) => /_URL$/.test(k) && !direct(k)) || plain.find((k) => !direct(k)) || plain[0] || names[0];
   return pick ? env[pick] : '';
 }
 
