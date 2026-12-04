@@ -1,9 +1,9 @@
 {
-  "name": "remote-support-desk",
-  "productName": "Remote Support Desk",
-  "version": "1.0.0",
-  "description": "Desktop app for the Remote Support Desk ticketing system",
-  "author": "Remote Support Desk",
+  "name": "accumax-support-desk",
+  "productName": "Accumax Support Desk",
+  "version": "1.1.0",
+  "description": "Desktop app for the Accumax Support Desk ticketing system",
+  "author": "Accumax Support Desk",
   "private": true,
   "main": "main.js",
   "scripts": {
@@ -16,8 +16,8 @@
     "resedit": "^1.7.2"
   },
   "build": {
-    "appId": "app.remotesupportdesk.desktop",
-    "productName": "Remote Support Desk",
+    "appId": "app.accumaxsupportdesk.desktop",
+    "productName": "Accumax Support Desk",
     "files": [
       "main.js",
       "offline.html",

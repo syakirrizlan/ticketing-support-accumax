@@ -1,5 +1,5 @@
 'use strict';
-/* Remote Support Desk — single-page front end (no build step). */
+/* Accumax Support Desk — single-page front end (no build step). */
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const state = { me: null, meta: null };
@@ -133,7 +133,7 @@ function renderShell() {
   $('#app').innerHTML = `
     <div class="shell">
       <nav class="side">
-        <div class="brand"><span class="brand-mark">RS</span> Remote Support Desk</div>
+        <div class="brand"><span class="brand-mark">AS</span> Accumax Support Desk</div>
         ${nav.map(([href, text]) => `<a href="${href}" data-nav="${href}">${text}${href === '#/sessions' ? '<span class="pill hidden" id="live-count"></span>' : ''}</a>`).join('')}
         <div class="who">
           <div><b>${esc(state.me.name)}</b><span class="role">${esc(label(state.me.role))}</span></div>
@@ -193,7 +193,7 @@ function renderLogin() {
     <div class="login">
       <form class="card form" id="login">
         <div>
-          <h1>Remote Support Desk</h1>
+          <h1>Accumax Support Desk</h1>
           <div class="muted">Sign in to log and track client remote sessions.</div>
         </div>
         <label>Username <input name="username" autocomplete="username" required autofocus></label>

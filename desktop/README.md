@@ -1,4 +1,4 @@
-# Remote Support Desk — desktop app
+# Accumax Support Desk — desktop app
 
 A Windows program that opens the support desk in its own window, with a desktop and
 Start menu shortcut. It keeps no data on the PC: it connects to the hosted site, so
@@ -6,13 +6,13 @@ every engineer sees the same tickets. It needs an internet connection.
 
 ## Install on a PC
 
-1. Run `Remote-Support-Desk-Setup-<version>.exe`.
+1. Run `Accumax-Support-Desk-Setup-<version>.exe`.
 2. Windows may show "Windows protected your PC" because the installer is not
    code-signed. Click **More info**, then **Run anyway**.
 3. The app installs for the signed-in Windows user (no administrator rights needed)
    and opens. Sign in with your usual username and password.
 
-To remove it: Windows **Settings → Apps → Installed apps → Remote Support Desk → Uninstall**.
+To remove it: Windows **Settings → Apps → Installed apps → Accumax Support Desk → Uninstall**.
 To update it: run a newer installer over the top.
 
 Changes to the support desk itself reach the app straight away, with no reinstall,

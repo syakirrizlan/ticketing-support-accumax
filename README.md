@@ -1,4 +1,4 @@
-# Remote Support Desk
+# Accumax Support Desk
 
 Ticketing system for tracking remote support given to clients. Every time an
 engineer needs to remote into a client machine, they open (or pick) a ticket,

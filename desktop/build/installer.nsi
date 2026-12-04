@@ -1,16 +1,18 @@
-; Windows installer for the Remote Support Desk desktop app.
+; Windows installer for the Accumax Support Desk desktop app.
 ; Installs for the signed-in Windows user only, so no administrator rights are needed.
 Unicode true
 !include "MUI2.nsh"
 
-!define APP "Remote Support Desk"
-!define EXE "Remote Support Desk.exe"
-!define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\RemoteSupportDesk"
+!define APP "Accumax Support Desk"
+!define EXE "Accumax Support Desk.exe"
+; The app was first released as "Remote Support Desk"; installing replaces that copy.
+!define OLD_APP "Remote Support Desk"
+!define OLD_UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\RemoteSupportDesk"
+!define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\AccumaxSupportDesk"
 
 Name "${APP}"
 OutFile "${OUT}"
 InstallDir "$LOCALAPPDATA\Programs\${APP}"
-InstallDirRegKey HKCU "${UNINST_KEY}" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 ManifestDPIAware true
@@ -36,7 +38,13 @@ Section "Install"
   ; An open copy would lock its files, so close it before updating.
   nsExec::Exec 'taskkill /F /IM "${EXE}"'
   Pop $0
+  nsExec::Exec 'taskkill /F /IM "${OLD_APP}.exe"'
+  Pop $0
   Sleep 500
+  Delete "$DESKTOP\${OLD_APP}.lnk"
+  Delete "$SMPROGRAMS\${OLD_APP}.lnk"
+  RMDir /r "$LOCALAPPDATA\Programs\${OLD_APP}"
+  DeleteRegKey HKCU "${OLD_UNINST_KEY}"
   RMDir /r "$INSTDIR"
   SetOutPath "$INSTDIR"
   File /r "${SRC}/*"

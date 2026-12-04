@@ -1,5 +1,5 @@
 'use strict';
-// Desktop window for the Remote Support Desk. It holds no data of its own: it opens
+// Desktop window for the Accumax Support Desk. It holds no data of its own: it opens
 // the hosted site (config.json) so every engineer works on the same tickets.
 const { app, BrowserWindow, Menu, shell, dialog } = require('electron');
 const path = require('node:path');
@@ -12,7 +12,7 @@ let win = null;
 function createWindow() {
   win = new BrowserWindow({
     width: 1320, height: 860, minWidth: 900, minHeight: 600,
-    title: 'Remote Support Desk',
+    title: 'Accumax Support Desk',
     backgroundColor: '#0e151b',
     autoHideMenuBar: true,
     webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
@@ -45,8 +45,8 @@ const menu = Menu.buildFromTemplate([
     { label: 'Home', accelerator: 'Alt+Home', click: () => win && win.loadURL(HOME.href) },
     { label: 'Reload', accelerator: 'F5', click: () => win && win.loadURL(HOME.href) },
     { type: 'separator' },
-    { label: 'About', click: () => dialog.showMessageBox(win, { type: 'info', title: 'Remote Support Desk',
-      message: `Remote Support Desk ${app.getVersion()}`, detail: `Connected to ${HOME.host}` }) },
+    { label: 'About', click: () => dialog.showMessageBox(win, { type: 'info', title: 'Accumax Support Desk',
+      message: `Accumax Support Desk ${app.getVersion()}`, detail: `Connected to ${HOME.host}` }) },
     { role: 'quit' },
   ] },
   { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },

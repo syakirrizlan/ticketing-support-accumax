@@ -57,7 +57,7 @@ app.use(routes);
 if (require.main === module) {
   const PORT = Number(process.env.PORT) || 3000;
   app.listen(PORT, () => {
-    console.log(`Remote support ticketing running at http://localhost:${PORT}`);
+    console.log(`Accumax Support Desk running at http://localhost:${PORT}`);
     for (const list of Object.values(os.networkInterfaces())) {
       for (const a of list || []) if (a.family === 'IPv4' && !a.internal) console.log(`  on the office network: http://${a.address}:${PORT}`);
     }
