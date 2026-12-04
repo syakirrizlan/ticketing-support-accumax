@@ -140,6 +140,7 @@ function renderShell() {
           <div class="row">
             <button class="ghost" data-action="password">Password</button>
             <button class="ghost" data-action="logout">Sign out</button>
+            <button class="ghost" data-action="theme" title="Switch between light, dark and automatic">${Theme.label()}</button>
           </div>
         </div>
       </nav>
@@ -199,6 +200,7 @@ function renderLogin() {
         <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
         <div class="error" role="alert"></div>
         <button class="primary" type="submit">Sign in</button>
+        <button class="theme" type="button" data-action="theme" title="Switch between light, dark and automatic">${Theme.label()}</button>
       </form>
     </div>`;
   $('#login').onsubmit = async (e) => {
@@ -791,6 +793,11 @@ async function viewUsers(view) {
 // ---- global actions --------------------------------------------------------
 document.addEventListener('click', async (e) => {
   const action = e.target.closest('[data-action]')?.dataset.action;
+  if (action === 'theme') {
+    const text = Theme.next();
+    for (const b of document.querySelectorAll('[data-action=theme]')) b.textContent = text;
+    return;
+  }
   if (action === 'logout') {
     await api('POST', '/auth/logout', {}).catch(() => {});
     state.me = null;
